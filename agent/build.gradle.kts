@@ -1,7 +1,11 @@
 // Pure Java module — no Kotlin, no Shadow.
 // Produces a minimal JAR with the correct agent manifest.
 
-plugins { id("paperplane.java") }
+plugins {
+  id("paperplane.java")
+  // Pure-Java modules get no ktfmt from paperplane.kotlin; this keeps their build script checked.
+  id("paperplane.gradle-scripts")
+}
 
 dependencies {
   testImplementation(libs.junit.jupiter)

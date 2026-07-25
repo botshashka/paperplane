@@ -6,9 +6,7 @@ version = "0.1.0"
 
 repositories { mavenCentral() }
 
-java {
-  toolchain { languageVersion = JavaLanguageVersion.of(21) }
-}
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
 
 tasks.withType<Test> {
   useJUnitPlatform()

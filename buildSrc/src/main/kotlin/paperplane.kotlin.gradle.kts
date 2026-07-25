@@ -3,7 +3,7 @@ import dev.detekt.gradle.extensions.DetektExtension
 plugins {
   id("paperplane.java")
   id("org.jetbrains.kotlin.jvm")
-  id("com.ncorti.ktfmt.gradle")
+  id("paperplane.gradle-scripts")
   id("dev.detekt")
 }
 
