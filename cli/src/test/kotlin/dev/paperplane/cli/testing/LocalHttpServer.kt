@@ -32,6 +32,15 @@ class LocalHttpServer {
   var lastRequestUri: String = ""
     private set
 
+  /**
+   * Total requests served across all handlers — lets a test assert on how *many* round-trips a
+   * client made, not just what it asked for. Useful where the request count is itself the behaviour
+   * under test (lazy metadata resolution, caching).
+   */
+  @Volatile
+  var requestCount: Int = 0
+    private set
+
   init {
     server.start()
     baseUrl = "http://localhost:${server.address.port}"
@@ -42,6 +51,7 @@ class LocalHttpServer {
     val bytes = body.toByteArray()
     server.createContext(path) { exchange ->
       lastRequestUri = exchange.requestURI.toString()
+      requestCount++
       exchange.sendResponseHeaders(200, bytes.size.toLong())
       exchange.responseBody.use { it.write(bytes) }
     }
@@ -51,6 +61,7 @@ class LocalHttpServer {
   fun serveBytes(path: String, bytes: ByteArray) {
     server.createContext(path) { exchange ->
       lastRequestUri = exchange.requestURI.toString()
+      requestCount++
       exchange.sendResponseHeaders(200, bytes.size.toLong())
       exchange.responseBody.use { it.write(bytes) }
     }
@@ -60,6 +71,7 @@ class LocalHttpServer {
   fun serveStatus(path: String, status: Int) {
     server.createContext(path) { exchange ->
       lastRequestUri = exchange.requestURI.toString()
+      requestCount++
       exchange.sendResponseHeaders(status, -1)
     }
   }

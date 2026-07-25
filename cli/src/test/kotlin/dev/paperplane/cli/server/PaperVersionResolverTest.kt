@@ -96,10 +96,14 @@ class PaperVersionResolverTest {
         "/versions/26.1.2/builds/latest",
         readTestResource("/fill/paper-26.1.2-builds-latest.json"),
     )
+    http.serveText(
+        "/versions/1.21.11/builds/latest",
+        readTestResource("/fill/paper-1.21.11-builds-latest.json"),
+    )
     http.serveText("/versions/26.1.2", readTestResource("/fill/paper-26.1.2-version.json"))
     http.serveText("/versions/1.21.11", readTestResource("/fill/paper-1.21.11-version.json"))
 
-    val byVersion = resolver().resolveChoices(count = 12).associateBy { it.version }
+    val byVersion = resolver().resolveChoices(count = 2).associateBy { it.version }
 
     // Real captured payloads: 26.1.2 needs Java 25 and is supported; 1.21.11 needs 21 and is EOL.
     assertEquals(25, byVersion.getValue("26.1.2").minimumJava)
@@ -348,6 +352,49 @@ class PaperVersionResolverTest {
   }
 
   @Test
+  fun `pre-releases do not crowd stable versions out of the picker`() {
+    // The failure this guards: taking the newest N and *then* checking stability means a run of
+    // betas at the head of the list leaves the picker with no stable entry at all, and the default
+    // selection lands on a pre-release — precisely what the channel check exists to prevent.
+    respondVersionList("26.5", "26.4", "26.3", "26.2", "26.1.2", "1.21.11", "1.21.10")
+    listOf("26.5", "26.4", "26.3", "26.2").forEach { respondChannel(it, "BETA") }
+    listOf("26.1.2", "1.21.11", "1.21.10").forEach { respondChannel(it, "STABLE") }
+
+    val choices = resolver().resolveChoices(3)
+
+    assertEquals(
+        listOf("26.5", "26.4", "26.3", "26.2", "26.1.2", "1.21.11", "1.21.10"),
+        choices.map { it.version },
+        "all four betas are newer than every stable version, and the three stable versions asked " +
+            "for must still be present",
+    )
+    assertEquals(3, choices.count { it.stable })
+  }
+
+  @Test
+  fun `resolveChoices omits pre-releases stranded behind a newer stable`() {
+    // Paper's real 26.1.1 sits behind 26.1.2 exactly like this: an abandoned alpha, not a preview
+    // of what is coming.
+    respondVersionList("26.1.2", "26.1.1", "1.21.11")
+    respondChannel("26.1.2", "STABLE")
+    respondChannel("26.1.1", "ALPHA")
+    respondChannel("1.21.11", "STABLE")
+
+    val choices = resolver().resolveChoices(2)
+
+    assertEquals(listOf("26.1.2", "1.21.11"), choices.map { it.version })
+  }
+
+  @Test
+  fun `resolveRecent still returns count stable versions behind a wall of betas`() {
+    respondVersionList("26.5", "26.4", "26.3", "1.21.11", "1.21.10", "1.21.9")
+    listOf("26.5", "26.4", "26.3").forEach { respondChannel(it, "BETA") }
+    listOf("1.21.11", "1.21.10", "1.21.9").forEach { respondChannel(it, "STABLE") }
+
+    assertEquals(listOf("1.21.9", "1.21.10", "1.21.11"), resolver().resolveRecent(3))
+  }
+
+  @Test
   fun `resolveChoices respects count`() {
     respondVersions("26.2", "26.1.2", "1.21.11", "1.21.10")
 
@@ -408,19 +455,69 @@ class PaperVersionResolverTest {
     assertEquals(21, resolver().minimumJava("1.21.11"))
   }
 
+  // ── request cost ──────────────────────────────────────────────────
+
+  @Test
+  fun `resolveLatest issues no request for versions past the first stable one`() {
+    // Guards against the obvious implementation: eagerly describing every candidate turns a plain
+    // `ppl create` into a couple of dozen HTTP round-trips, nearly all of them for versions no
+    // caller will ever look at.
+    respondVersionList("26.2", "26.1.2", "1.21.11", "1.21.10", "1.21.9")
+    respondChannel("26.2", "BETA")
+    respondChannel("26.1.2", "STABLE")
+    // 1.21.x channel endpoints are deliberately unregistered: reaching them would 404, and the
+    // walk must have stopped at 26.1.2 before ever asking.
+    val resolver = resolver()
+
+    assertEquals("26.1.2", resolver.resolveLatest())
+    // One project-list fetch plus one channel fetch each for 26.2 and 26.1.2.
+    assertEquals(3, http.requestCount)
+  }
+
+  @Test
+  fun `metadata is fetched once per version across calls`() {
+    respondVersions("26.1.2", "1.21.11")
+    respondDetail("26.1.2", supported = true, minimumJava = 25)
+    respondDetail("1.21.11", supported = false, minimumJava = 21)
+    val resolver = resolver()
+
+    resolver.resolveChoices(2)
+    val afterFirst = http.requestCount
+    resolver.resolveChoices(2)
+
+    assertEquals(afterFirst, http.requestCount, "second call must be served entirely from cache")
+  }
+
   // ── caching ───────────────────────────────────────────────────────
 
   @Test
-  fun `successful resolution is memoized across calls`() {
+  fun `repeating a resolved query is served from cache`() {
     respondVersions("1.21.4", "1.21.10")
     val resolver = resolver()
     assertEquals("1.21.10", resolver.resolveLatest())
 
-    // Serving different data now proves the second call never went back to the network.
+    // Killing the server proves the repeat never went back to the network.
     http.stop()
 
     assertEquals("1.21.10", resolver.resolveLatest())
+  }
+
+  @Test
+  fun `a wider query walks further than an earlier narrow one`() {
+    // Memoization is per version, not "one call warms the whole list": resolveLatest stops at the
+    // first stable version, so a later resolveRecent(2) legitimately has to look one deeper. That
+    // laziness is the point — it keeps a plain `ppl create` down to a couple of round-trips.
+    respondVersions("1.21.4", "1.21.10")
+    val resolver = resolver()
+    assertEquals("1.21.10", resolver.resolveLatest())
+    val afterLatest = http.requestCount
+
     assertEquals(listOf("1.21.4", "1.21.10"), resolver.resolveRecent(2))
+
+    assertTrue(
+        http.requestCount > afterLatest,
+        "the wider query must fetch 1.21.4's channel, which resolveLatest never needed",
+    )
   }
 
   @Test
