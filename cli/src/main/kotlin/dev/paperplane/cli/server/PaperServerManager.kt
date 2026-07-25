@@ -454,13 +454,20 @@ open class PaperServerManager(
     return client.awaitServerReady(remaining.coerceAtLeast(0), isAlive = { proc.isAlive })
   }
 
-  /** Reads-and-clears the companion's bootstrap failure message, or null when none exists. */
+  /**
+   * Reads-and-clears the companion's bootstrap failure message, or null when none exists.
+   *
+   * A read that fails leaves the flag in place and reports "no error yet" so the dial retries on
+   * its next poll. Consuming it instead would trade the companion's real cause for the generic
+   * fallback and delete the evidence — the same loss the companion's atomic publish exists to
+   * prevent, and the reason a transient failure here must not be the last word.
+   */
   private fun consumeCompanionError(): String? {
     val errorFile = companionErrorFlag(serverDir)
     if (!errorFile.exists()) return null
-    val message = runCatching { errorFile.readText() }.getOrNull()?.trim().orEmpty()
+    val message = runCatching { errorFile.readText() }.getOrNull() ?: return null
     errorFile.delete()
-    return message
+    return message.trim()
   }
 
   /**

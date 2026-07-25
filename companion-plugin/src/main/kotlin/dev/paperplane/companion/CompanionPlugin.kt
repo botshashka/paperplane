@@ -9,6 +9,11 @@ import org.bukkit.event.server.ServerLoadEvent
 import org.bukkit.plugin.java.JavaPlugin
 
 class CompanionPlugin : JavaPlugin() {
+  private companion object {
+    /** Mirror of the CLI's `PaperServerManager.companionErrorFlag`; no shared module to hold it. */
+    private const val ERROR_FILE_NAME = "companion-error"
+  }
+
   private lateinit var errorCatcher: ErrorCatcher
   private lateinit var messageHandler: CompanionMessageHandler
   private var socketServer: CompanionSocketServer? = null
@@ -104,13 +109,12 @@ class CompanionPlugin : JavaPlugin() {
    * report it and abort promptly. This is the one companion→CLI signal that stays a file: a
    * companion that failed to enable may never have constructed (or may be about to tear down) the
    * socket the message would otherwise travel over. Best-effort — a failed write just falls back to
-   * the CLI's connect timeout.
+   * the CLI's connect timeout. Published via [publishAtomically]: a torn read here is
+   * unrecoverable, because the CLI's reader consumes destructively.
    */
   private fun writeCompanionError(message: String) {
     try {
-      val errFile = File(serverRoot(), ".paperplane/companion-error")
-      errFile.parentFile.mkdirs()
-      errFile.writeText(message)
+      publishAtomically(File(serverRoot(), ".paperplane/$ERROR_FILE_NAME"), message)
     } catch (
         @Suppress("TooGenericExceptionCaught") // Diagnostic write must never mask the real failure.
         e: Exception) {

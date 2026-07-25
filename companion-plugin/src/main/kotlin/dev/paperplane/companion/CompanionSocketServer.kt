@@ -126,14 +126,15 @@ class CompanionSocketServer(
     ss.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
     serverSocket = ss
     val file = File(serverRoot, ".paperplane/$SOCKET_FILE_NAME")
-    file.parentFile.mkdirs()
     val info =
         JsonObject().apply {
           addProperty("port", ss.localPort)
           addProperty("token", token)
           addProperty("protocolVersion", PROTOCOL_VERSION)
         }
-    file.writeText(info.toString())
+    // Unlike companion-error, this file's reader retries on a torn read, so atomic publication is
+    // hardening rather than a fix — it removes a poll interval of latency from every boot.
+    publishAtomically(file, info.toString())
     socketFile = file
     Thread(::acceptLoop, "paperplane-ipc-accept").apply {
       isDaemon = true
