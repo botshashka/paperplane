@@ -3,6 +3,7 @@ package dev.paperplane.cli.server
 import dev.paperplane.cli.devserver.LoadRequest
 import dev.paperplane.cli.devserver.LoadWaitResult
 import dev.paperplane.cli.devserver.socketLoadResultWaiter
+import dev.paperplane.cli.plugins.atomicMoveOrFallback
 import dev.paperplane.cli.testing.FakeCompanionSocket
 import dev.paperplane.cli.ui.RecordingTerminal
 import dev.paperplane.cli.ui.TerminalUI
@@ -269,52 +270,94 @@ class PaperServerManagerSocketTest {
   @Test
   fun `waitForReady surfaces companion-error during the dial and returns false`() {
     val manager = createManager()
-    manager.serverDir.mkdirs()
-    File(manager.serverDir, ".paperplane").mkdirs()
+    val errorFile = PaperServerManager.companionErrorFlag(manager.serverDir)
 
-    // No companion socket ever comes up — the bootstrap error file is the only signal.
-    withSleeperProcess(manager) {
-      val errorFile = File(manager.serverDir, ".paperplane/companion-error")
-      Thread {
-            Thread.sleep(100)
-            errorFile.parentFile.mkdirs()
-            errorFile.writeText("Unsupported Paper version (Paper 1.18)\n")
-          }
-          .start()
+    dialUntilErrorPublished(manager, errorFile, "Unsupported Paper version (Paper 1.18)\n")
 
-      val result = manager.waitForReady()
-
-      assertFalse(result, "companion-error must make waitForReady fail")
-      assertFalse(errorFile.exists(), "companion-error flag must be consumed (deleted)")
-      assertTrue(
-          terminal.raw.contains("Unsupported Paper version (Paper 1.18)"),
-          "the companion's error message must be surfaced to the user, got: ${terminal.raw}",
-      )
-    }
+    // The publish returned before this assert, so the flag was definitely on disk: its absence can
+    // only mean the dial consumed it, never that the test failed to produce it.
+    assertFalse(errorFile.exists(), "companion-error flag must be consumed (deleted)")
+    assertTrue(
+        terminal.raw.contains("Unsupported Paper version (Paper 1.18)"),
+        "the companion's error message must be surfaced to the user, got: ${terminal.raw}",
+    )
   }
 
   @Test
   fun `waitForReady shows a fallback message when companion-error is empty`() {
     val manager = createManager()
-    manager.serverDir.mkdirs()
-    File(manager.serverDir, ".paperplane").mkdirs()
+    val errorFile = PaperServerManager.companionErrorFlag(manager.serverDir)
+
+    dialUntilErrorPublished(manager, errorFile, "   ")
+
+    assertFalse(errorFile.exists(), "even a blank flag must be consumed, not left to re-trigger")
+    assertTrue(
+        terminal.raw.contains("PaperPlane companion failed to start"),
+        "an empty error flag must still surface a fallback message, got: ${terminal.raw}",
+    )
+  }
+
+  @Test
+  fun `waitForReady keeps polling an unreadable companion-error instead of consuming it`() {
+    // The last way the real cause could still be lost: if the read fails transiently, consuming the
+    // flag anyway would report the generic fallback and delete the evidence. A directory standing
+    // in
+    // for the flag makes readText fail deterministically on all three platforms.
+    val manager = createManager()
+    val errorFile = PaperServerManager.companionErrorFlag(manager.serverDir)
+    errorFile.mkdirs()
+    File(errorFile, "unreadable").writeText("x")
 
     withSleeperProcess(manager) {
-      Thread {
-            Thread.sleep(100)
-            val errorFile = File(manager.serverDir, ".paperplane/companion-error")
-            errorFile.parentFile.mkdirs()
-            errorFile.writeText("   ")
-          }
-          .start()
+      val result = AtomicReference<Boolean>()
+      val waiter = Thread { result.set(manager.waitForReady()) }
+      waiter.start()
 
-      val result = manager.waitForReady()
+      waiter.join(300)
+      assertTrue(waiter.isAlive, "an unreadable flag must not end the dial with the fallback")
 
-      assertFalse(result)
+      // Clear the obstruction and publish for real: the dial must still be there to see it.
+      File(errorFile, "unreadable").delete()
+      errorFile.delete()
+      publishCompanionError(errorFile, "Unsupported Paper version (Paper 1.18)\n")
+
+      waiter.join(10_000)
+      assertFalse(waiter.isAlive, "a published companion-error must end the dial promptly")
+      assertEquals(false, result.get())
       assertTrue(
-          terminal.raw.contains("PaperPlane companion failed to start"),
-          "an empty error flag must still surface a fallback message, got: ${terminal.raw}",
+          terminal.raw.contains("Unsupported Paper version (Paper 1.18)"),
+          "the real cause must survive an earlier unreadable poll, got: ${terminal.raw}",
       )
+    }
+  }
+
+  /**
+   * Drives [PaperServerManager.waitForReady] with no companion socket, publishing [message] as the
+   * bootstrap flag once the dial is under way, and asserts the dial ends by failing. Leaves the
+   * message-specific assertions to the caller.
+   *
+   * The publish is ordered after the dial has started rather than racing it with a fixed sleep:
+   * nothing is listening and no flag exists yet, so the wait cannot have ended on its own. One
+   * [CompanionClient] poll interval is 100 ms, so a 200 ms wait covers two full polls.
+   */
+  private fun dialUntilErrorPublished(
+      manager: PaperServerManager,
+      errorFile: File,
+      message: String,
+  ) {
+    withSleeperProcess(manager) {
+      val result = AtomicReference<Boolean>()
+      val waiter = Thread { result.set(manager.waitForReady()) }
+      waiter.start()
+
+      waiter.join(200)
+      assertTrue(waiter.isAlive, "precondition: the dial must still be in progress")
+
+      publishCompanionError(errorFile, message)
+
+      waiter.join(10_000)
+      assertFalse(waiter.isAlive, "a published companion-error must end the dial promptly")
+      assertEquals(false, result.get(), "companion-error must make waitForReady fail")
     }
   }
 
@@ -364,6 +407,20 @@ class PaperServerManagerSocketTest {
 
     assertFalse(staleSocket.exists(), "a stale handshake file could dial a reassigned port")
     assertFalse(staleError.exists(), "a stale companion-error would abort a healthy start")
+  }
+
+  /**
+   * Publishes the bootstrap flag atomically (temp sibling + rename), as the companion does. Writing
+   * it with `writeText` would reintroduce the exact race these tests exist to pin:
+   * `FileOutputStream` truncates before it writes, so the dial's poll can land on an
+   * existing-but-empty file, consume it, and report the generic fallback instead of the companion's
+   * real cause.
+   */
+  private fun publishCompanionError(target: File, message: String) {
+    target.parentFile.mkdirs()
+    val tmp = File(target.parentFile, "${target.name}.tmp")
+    tmp.writeText(message)
+    atomicMoveOrFallback(tmp.toPath(), target.toPath())
   }
 
   /**

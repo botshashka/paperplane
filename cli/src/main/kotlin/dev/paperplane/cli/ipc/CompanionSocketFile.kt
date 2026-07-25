@@ -43,9 +43,12 @@ object CompanionSocketFile {
   fun path(serverDir: File): File = File(serverDir, ".paperplane/$FILE_NAME")
 
   /**
-   * Reads and validates the handshake file. Returns null when the file is missing, torn (the
-   * companion writes it in one small write, but a mid-write read is still possible), or fails
+   * Reads and validates the handshake file. Returns null when the file is missing or fails
    * validation — the CLI's dial loop just retries on its next poll.
+   *
+   * The companion publishes this file atomically (temp sibling + rename), so a mid-write read is
+   * not a shape this has to survive; the validation stays as defence in depth against a truncated
+   * or corrupt file from a crashed run.
    */
   fun read(serverDir: File): CompanionSocketInfo? {
     val file = path(serverDir)

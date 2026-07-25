@@ -53,11 +53,16 @@ Configured via `dev.mode` in `paperplane.yml`:
 
 ### CLI ↔ Server Communication
 
-The CLI and companion plugin coordinate through flag files in `.paperplane/` inside the server directory:
-- `server-ready` — companion writes after `ServerLoadEvent`
-- `companion-status.json` — CLI writes build state, companion reads for action bar
-- `save-complete` — companion writes after world save
-- `reload-complete` / `reload-failed` — companion writes after hot-reload attempt
+The CLI and companion coordinate over a token-authenticated localhost TCP socket (NDJSON, one object
+per line). Two files in `.paperplane/` bootstrap it, because both must work before the socket exists:
+
+- `companion-socket.json` — discovery. Companion binds port 0 and publishes `{port, token,
+  protocolVersion}`; the CLI polls for it, dials, and echoes the token.
+- `companion-error` — the companion's bootstrap-failure message, polled and consumed by the CLI.
+
+The CLI *polls* both, so the companion must publish them with `publishAtomically`
+(`companion-plugin/.../AtomicPublish.kt`), never `writeText` — which truncates before it writes and
+lets a poll read an empty file.
 
 ### TerminalUI Block System
 
