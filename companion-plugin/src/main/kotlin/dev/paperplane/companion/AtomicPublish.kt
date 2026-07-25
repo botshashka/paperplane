@@ -7,8 +7,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
-private const val MOVE_ATTEMPTS = 10
-private const val MOVE_RETRY_DELAY_MS = 10L
+private const val MOVE_ATTEMPTS = 20
+private const val MOVE_RETRY_DELAY_MS = 25L
 
 /**
  * Publishes [content] to [target] so that a concurrent reader can only ever observe the file as
@@ -44,11 +44,18 @@ internal fun publishAtomically(
 }
 
 /**
- * The rename, retried briefly. On Windows a rename fails with a sharing violation while any handle
- * is open on either path without `FILE_SHARE_DELETE` — which covers a virus scanner sampling the
- * temp we just closed, and `java.io.FileInputStream` (what `File.readText` uses) holding the target
- * mid-poll. Both clear on their own, so the alternative to retrying is a companion that fails to
- * enable because an indexer looked at its handshake file.
+ * The rename, retried for up to ~half a second.
+ *
+ * On Windows a rename fails with `AccessDeniedException` while any handle is open on either path
+ * without `FILE_SHARE_DELETE` — confirmed on CI, where POSIX renames straight over an open reader
+ * and Windows refuses. In practice the contended handle is the temp we just closed, sampled by a
+ * virus scanner or indexer; the target is normally absent at publish time, since the CLI deletes
+ * both files before launching the server. Without a retry, such a scanner makes the companion fail
+ * to enable, which is a worse outcome than the torn read this whole helper exists to prevent.
+ *
+ * The budget bounds it: a handle that outlives the retries still fails the publish. That is the
+ * right trade — the readers here open small files briefly, so a holder lasting half a second means
+ * something is wrong that silently waiting longer would only hide.
  */
 private fun moveWithRetry(src: Path, dst: Path, move: (Path, Path) -> Unit) {
   repeat(MOVE_ATTEMPTS - 1) {

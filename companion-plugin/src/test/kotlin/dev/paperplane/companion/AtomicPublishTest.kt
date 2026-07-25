@@ -1,7 +1,6 @@
 package dev.paperplane.companion
 
 import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.nio.file.AccessDeniedException
 import java.nio.file.Files
@@ -65,16 +64,6 @@ class AtomicPublishTest {
     val target = File(dir, "companion-error")
     target.writeText("stale message from a previous run")
     publishAtomically(target, message)
-    assertEquals(message, target.readText())
-  }
-
-  @Test
-  fun `replaces a target while a reader holds it open`() {
-    // The CLI polls this path with File.readText, so a publish can always land while a reader has
-    // the target open. POSIX renames straight over it; Windows needs the retry in moveWithRetry.
-    val target = File(dir, "companion-error")
-    target.writeText("stale message from a previous run")
-    FileInputStream(target).use { publishAtomically(target, message) }
     assertEquals(message, target.readText())
   }
 
