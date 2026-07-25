@@ -47,8 +47,12 @@ internal object ProjectTemplates {
       paperVersion: String,
       isKotlin: Boolean,
   ): String {
+    // Paper's date-based versions (26.x) require Java 25; the 1.x line runs on 21. Scaffolding the
+    // wrong toolchain produces a project that compiles and then dies at server start with an
+    // UnsupportedClassVersionError, so this has to track the targeted Paper.
+    val javaRelease = Versions.minimumJava(paperVersion)
     val plugins = buildPluginsBlock(isKotlin)
-    val kotlinBlock = buildKotlinToolchainBlock(isKotlin)
+    val kotlinBlock = buildKotlinToolchainBlock(isKotlin, javaRelease)
     val spotlessBlock = buildSpotlessBlock(isKotlin)
     val deps = buildDependenciesBlock(paperVersion, isKotlin)
     return renderBuildGradleTemplate(
@@ -59,6 +63,7 @@ internal object ProjectTemplates {
         kotlinBlock,
         spotlessBlock,
         deps,
+        javaRelease,
     )
   }
 
@@ -74,8 +79,9 @@ internal object ProjectTemplates {
           }
           .joinToString("\n") { "    $it" }
 
-  private fun buildKotlinToolchainBlock(isKotlin: Boolean): String =
-      if (isKotlin) "\n\n        kotlin {\n            jvmToolchain(21)\n        }" else ""
+  private fun buildKotlinToolchainBlock(isKotlin: Boolean, javaRelease: Int): String =
+      if (isKotlin) "\n\n        kotlin {\n            jvmToolchain($javaRelease)\n        }"
+      else ""
 
   private fun buildSpotlessBlock(isKotlin: Boolean): String =
       if (!isKotlin) ""
@@ -95,12 +101,14 @@ internal object ProjectTemplates {
 
   private fun buildDependenciesBlock(paperVersion: String, isKotlin: Boolean): String {
     val mockbukkitCoord =
-        "org.mockbukkit.mockbukkit:${Versions.mockbukkitArtifact(paperVersion)}:${Versions.MOCKBUKKIT}"
+        "org.mockbukkit.mockbukkit:${Versions.mockbukkitArtifact(paperVersion)}:" +
+            Versions.mockbukkitVersion(paperVersion)
+    val paperApi = "io.papermc.paper:paper-api:${Versions.paperApiCoordinate(paperVersion)}"
     return buildList {
           if (isKotlin) add("    implementation(kotlin(\"stdlib\"))")
-          add("    compileOnly(\"io.papermc.paper:paper-api:$paperVersion-R0.1-SNAPSHOT\")")
+          add("    compileOnly(\"$paperApi\")")
           add("")
-          add("    testImplementation(\"io.papermc.paper:paper-api:$paperVersion-R0.1-SNAPSHOT\")")
+          add("    testImplementation(\"$paperApi\")")
           add("    testImplementation(\"$mockbukkitCoord\")")
           add("    testImplementation(\"org.junit.jupiter:junit-jupiter:${Versions.JUNIT}\")")
           add(
@@ -119,6 +127,7 @@ internal object ProjectTemplates {
       kotlinBlock: String,
       spotlessBlock: String,
       deps: String,
+      javaRelease: Int,
   ): String {
     return """
         plugins {
@@ -130,7 +139,7 @@ internal object ProjectTemplates {
 
         java {
             toolchain {
-                languageVersion.set(JavaLanguageVersion.of(21))
+                languageVersion.set(JavaLanguageVersion.of($javaRelease))
             }
         }$kotlinBlock$spotlessBlock
 

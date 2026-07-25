@@ -1,6 +1,5 @@
 package dev.paperplane.cli.devserver
 
-import dev.paperplane.cli.Versions
 import dev.paperplane.cli.config.DevConfig
 import dev.paperplane.cli.config.DevMode
 import dev.paperplane.cli.config.PaperPlaneConfig
@@ -20,6 +19,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.DisabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
 
 class DevSessionTest {
@@ -130,12 +131,61 @@ class DevSessionTest {
   }
 
   @Test
-  fun `resolveMcVersion accepts all supported api versions`() {
+  fun `resolveMcVersion accepts everything from the floor upward`() {
     val session = createSession()
-    for (api in Versions.SUPPORTED_API_VERSIONS) {
-      // Should not throw for any supported version
-      session.resolveMcVersion(metadata(api))
+    // Spans both version schemes: the gate is a floor, not an allowlist, so a newly-released Paper
+    // must pass without a PaperPlane release. That allowlist is exactly what made the CLI blind to
+    // the whole 26.x line.
+    for (version in listOf("1.18", "1.19.4", "1.20.6", "1.21.11", "26.1.2", "26.2")) {
+      session.resolveMcVersion(metadata(version))
     }
+  }
+
+  // ── checkJavaFloor ──────────────────────────────────────────────────
+
+  /**
+   * Writes a fake `java` reporting [major] from `-version`. `dev.jbr` doubles as an explicit binary
+   * path, so this pins the check to a known JVM instead of whatever the test machine has installed.
+   */
+  private fun fakeJava(major: Int): String {
+    val script = File(tempDir, "fake-java-$major.sh")
+    script.writeText("#!/bin/sh\necho 'openjdk version \"$major.0.1\" 2026-01-01' >&2\n")
+    script.setExecutable(true)
+    return script.absolutePath
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS) // shell-script stub; the floor logic itself is platform-independent
+  fun `checkJavaFloor rejects a JVM older than the Paper it will run`() {
+    val session = createSession(jbr = fakeJava(21))
+
+    val ex = assertThrows(IllegalArgumentException::class.java) { session.checkJavaFloor("26.1.2") }
+
+    // The whole point is replacing a bare UnsupportedClassVersionError with something actionable.
+    assertTrue(ex.message!!.contains("requires Java 25"), ex.message)
+    assertTrue(ex.message!!.contains("Java 21"), ex.message)
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `checkJavaFloor accepts a JVM that meets the floor`() {
+    createSession(jbr = fakeJava(25)).checkJavaFloor("26.1.2")
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `checkJavaFloor accepts a newer JVM than required`() {
+    createSession(jbr = fakeJava(25)).checkJavaFloor("1.21.11")
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `checkJavaFloor allows a JVM it cannot interrogate`() {
+    // Advisory in one direction only: refusing to launch because `java -version` did not parse
+    // would be worse than letting Paper report the problem itself.
+    val session = createSession(jbr = File(tempDir, "no-such-java").absolutePath)
+
+    session.checkJavaFloor("26.1.2")
   }
 
   @Test

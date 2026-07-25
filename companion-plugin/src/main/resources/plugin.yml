@@ -1,7 +1,9 @@
 name: PaperPlane
 main: dev.paperplane.companion.CompanionPlugin
 version: ${version}
-# Must match minimum of Versions.SUPPORTED_API_VERSIONS in cli module
+# Must match Versions.MIN_SUPPORTED_PAPER in the cli module. Paper treats api-version as a floor
+# and still accepts legacy values on the date-based line — verified on a real 26.1.2 server, which
+# loads and enables this plugin unchanged — so one companion jar spans every Paper we support.
 api-version: '1.18'
 description: PaperPlane dev companion - in-game build status, save coordination, and plugin reload
 load: POSTWORLD

@@ -36,14 +36,15 @@ class WorldRefreshE2ETest {
 
   companion object {
     /**
-     * The newest release in the newest api-version line this CLI supports
-     * ([dev.paperplane.cli.Versions.SUPPORTED_API_VERSIONS]) — deliberately not the newest Paper,
-     * which is a 26.x build the CLI cannot yet resolve. Overridable with `PPL_E2E_PAPER_VERSION` so
-     * CI single-sources it alongside the smoke test's `SMOKE_PAPER_VERSION`; point it at a newer
-     * build to use this as a world-load drift canary.
+     * The newest stable Paper. 26.2 exists but ships on the BETA channel, and the whole 1.21 line
+     * reached end of life on 2026-06-15. Overridable with `PPL_E2E_PAPER_VERSION` so CI
+     * single-sources it alongside the smoke test's `SMOKE_PAPER_VERSION`; point it at a newer build
+     * to use this as a world-load drift canary.
+     *
+     * Note this needs a JDK 25+ on PATH — Paper's 26.x line refuses to start below Java 25.
      */
     private val PAPER_VERSION: String
-      get() = System.getenv("PPL_E2E_PAPER_VERSION")?.takeIf { it.isNotBlank() } ?: "1.21.11"
+      get() = System.getenv("PPL_E2E_PAPER_VERSION")?.takeIf { it.isNotBlank() } ?: "26.1.2"
 
     private const val PORT = 25599
   }

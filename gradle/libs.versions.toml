@@ -5,6 +5,11 @@ kaml = "0.104.0"
 shadow = "9.4.1"
 junit = "6.0.3"
 junit-platform = "6.0.3"
+# Deliberately the legacy line, NOT the newest Paper. The companion is compiled to Java 21 bytecode
+# so a single jar loads on both Paper lines: Paper 1.21.x runs on Java 21, and a Java 21 JVM cannot
+# load Java 25 bytecode. Compiling against 26.x would also drop the compiler's guarantee that we
+# only touch API present on 1.21.x. Verified on a real 26.1.2 server — this jar loads and enables
+# there unchanged, so the host machinery is version-portable without a bump.
 paper-api = "1.21.11-R0.1-SNAPSHOT"
 velocity-api = "3.4.0-SNAPSHOT"
 gradle-tooling = "9.4.1"

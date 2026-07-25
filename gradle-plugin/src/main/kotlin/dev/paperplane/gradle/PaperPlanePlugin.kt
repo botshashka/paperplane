@@ -147,8 +147,25 @@ class PaperPlanePlugin : Plugin<Project> {
   }
 
   /**
-   * The Paper API minor version (`1.21.4-R0.1-SNAPSHOT` → `1.21`) this project compiles against, or
-   * null when it declares none.
+   * The `api-version` implied by a declared `paper-api` coordinate.
+   *
+   * The two coordinate schemes carry the api-version differently, so one regex cannot serve both:
+   * - Legacy: `1.21.4-R0.1-SNAPSHOT` → `1.21` (the minor line).
+   * - Date-based: `26.1.2.build.74-stable` / `26.1.2.build.+` → `26.1.2` (the full id, as Paper's
+   *   own `apiVersioning.json` reports it).
+   *
+   * Naively taking the first two segments of a date-based coordinate yields `26.1`, which Paper
+   * does still accept — so the old rule failed silently rather than loudly, declaring a looser
+   * floor than the project actually targets.
+   */
+  internal fun parseApiVersion(version: String): String? {
+    val dateScheme = Regex("""^(\d+\.\d+(?:\.\d+)?)\.build\.""").find(version)
+    if (dateScheme != null) return dateScheme.groupValues[1]
+    return Regex("""^(\d+\.\d+)""").find(version)?.groupValues?.get(1)
+  }
+
+  /**
+   * The Paper api-version this project compiles against, or null when it declares none.
    *
    * `allDependencies` rather than `dependencies`: the latter holds only what was declared
    * *directly* on a configuration and does not traverse `extendsFrom`, so a `java-library` project
@@ -166,9 +183,7 @@ class PaperPlanePlugin : Plugin<Project> {
       for (dep in config.allDependencies) {
         if (dep.group == "io.papermc.paper" && dep.name == "paper-api") {
           val version = dep.version ?: continue
-          // Parse "1.21.4-R0.1-SNAPSHOT" → "1.21"
-          val match = Regex("""^(\d+\.\d+)""").find(version)
-          return match?.groupValues?.get(1)
+          return parseApiVersion(version)
         }
       }
     }

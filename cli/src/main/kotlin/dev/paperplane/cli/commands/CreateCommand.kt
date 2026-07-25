@@ -8,6 +8,7 @@ import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import dev.paperplane.cli.Versions
+import dev.paperplane.cli.server.PaperVersionChoice
 import dev.paperplane.cli.server.PaperVersionResolver
 import dev.paperplane.cli.ui.Ansi
 import dev.paperplane.cli.ui.EXIT_CANCELLED
@@ -22,6 +23,12 @@ import java.io.IOException
 open class CreateCommand(
     private val ui: TerminalUI,
     private val prompts: InteractivePrompts,
+    /**
+     * Injectable so tests can scaffold without reaching the network. Constructed per call rather
+     * than held, because the resolver memoizes and a long-lived CLI object should not serve a stale
+     * version list.
+     */
+    private val newResolver: () -> PaperVersionResolver = { PaperVersionResolver() },
 ) : CliktCommand(name = "create") {
   companion object {
     private const val WRAPPER_TIMEOUT_SECONDS = 60L
@@ -153,6 +160,27 @@ open class CreateCommand(
     }
   }
 
+  /**
+   * Returns an error message when [version] cannot be scaffolded, or null when it is fine.
+   *
+   * Catching a bad `--paper` here matters because the failure it prevents is remote from its cause:
+   * an unknown version scaffolds cleanly and then dies inside Gradle with "Could not find
+   * io.papermc.paper:paper-api:…", which reads as a broken template rather than a typo. A version
+   * list we could not fetch abstains rather than blocks, so `--paper` still works offline.
+   */
+  internal fun validatePaperVersion(version: String, resolver: PaperVersionResolver): String? {
+    if (!Versions.isSupported(version)) {
+      return "Paper $version is not supported — PaperPlane requires " +
+          "Paper ${Versions.MIN_SUPPORTED_PAPER} or newer."
+    }
+    val known = resolver.allVersions()
+    if (known.isEmpty() || version in known) return null
+    val suggestions =
+        known.filter { Versions.isSupported(it) && !it.contains("-") }.take(PAPER_VERSIONS_TO_SHOW)
+    return "Paper $version does not exist." +
+        if (suggestions.isEmpty()) "" else " Recent versions: ${suggestions.joinToString(", ")}."
+  }
+
   private fun runInteractive() {
     ui.header(Versions.paperplaneVersion())
     ui.subtitle("Let's make a new Paper plugin")
@@ -162,15 +190,28 @@ open class CreateCommand(
     val className = deriveClassName(slug)
     val resolvedPackage = promptPackageName(resolvedAuthor, slug)
 
-    val versions =
+    // Newest-first and pre-releases included, each labelled with its channel: targeting a beta is a
+    // legitimate choice for a dev who wants to be ready before Paper's next release, but it has to
+    // be a deliberate one. The default lands on the newest *stable* build.
+    val choices =
         ui.spin("Resolving Paper versions...") {
-          PaperVersionResolver().resolveRecent(PAPER_VERSIONS_TO_SHOW)
-        }
-    val versionLabels = versions.mapIndexed { i, v ->
-      if (i == versions.lastIndex) "$v (latest)" else v
-    }
-    val versionIndex = prompts.select("Paper version", versionLabels, default = versions.lastIndex)
-    val resolvedPaperVersion = versions[versionIndex]
+              newResolver().resolveChoices(PAPER_VERSIONS_TO_SHOW)
+            }
+            // Offline: keep the wizard usable on the pinned fallback rather than dead-ending.
+            .ifEmpty {
+              listOf(
+                  PaperVersionChoice(
+                      version = Versions.PAPER_FALLBACK,
+                      stable = true,
+                      supported = true,
+                      minimumJava = Versions.minimumJava(Versions.PAPER_FALLBACK),
+                  )
+              )
+            }
+    val newestStable = choices.indexOfFirst { it.stable }.takeIf { it >= 0 } ?: 0
+    val versionLabels = choices.mapIndexed { i, c -> c.label(isLatest = i == newestStable) }
+    val versionIndex = prompts.select("Paper version", versionLabels, default = newestStable)
+    val resolvedPaperVersion = choices[versionIndex].version
 
     val langIndex = prompts.select("Language", listOf("Java", "Kotlin"))
     val isKotlin = langIndex == 1
@@ -226,10 +267,15 @@ open class CreateCommand(
     val resolvedAuthor = author.ifEmpty { deriveAuthor() }
     val resolvedPackage = derivePackage(resolvedAuthor, slug)
 
+    val resolver = newResolver()
     val resolvedPaperVersion =
         if (paperVersion.isEmpty()) {
-          ui.spin("Resolving latest Paper version...") { PaperVersionResolver().resolveLatest() }
+          ui.spin("Resolving latest Paper version...") { resolver.resolveLatest() }
         } else paperVersion
+    validatePaperVersion(resolvedPaperVersion, resolver)?.let { message ->
+      ui.block { error(message) }
+      return
+    }
 
     createProject(
         ProjectConfig(

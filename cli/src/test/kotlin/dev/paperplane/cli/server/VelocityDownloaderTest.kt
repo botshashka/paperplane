@@ -10,6 +10,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -51,8 +52,23 @@ class VelocityDownloaderTest {
   fun `latestVersion parses real Fill v3 velocity project response shape`() {
     http.serveText("/", readTestResource("/fill/velocity-project.json"))
 
-    // Latest stable 3.x in the captured payload (3.5.0 is only a SNAPSHOT, so it is skipped).
-    assertEquals("3.4.0", downloader().latestVersion())
+    // Latest stable 3.x in the captured payload. The payload also contains a real 4.0.0 family and
+    // a 3.6.0-SNAPSHOT; both must lose to 3.5.1 — the series pin exists precisely to keep a
+    // Velocity 4 major out of a blue-green proxy that expects 3.x behaviour.
+    assertEquals("3.5.1", downloader().latestVersion())
+  }
+
+  @Test
+  fun `latestVersion excludes the 4x major present in the real payload`() {
+    http.serveText("/", readTestResource("/fill/velocity-project.json"))
+
+    // Guards the pin against the fixture going stale again: until Velocity 4.0.0 shipped there was
+    // no 4.x in the captured response, so this exclusion had never actually been exercised.
+    assertTrue(
+        readTestResource("/fill/velocity-project.json").contains("4.0.0"),
+        "fixture must contain a 4.x release for this test to mean anything",
+    )
+    assertFalse(downloader().latestVersion().startsWith("4."))
   }
 
   // ── latestVersion selection logic ─────────────────────────────────

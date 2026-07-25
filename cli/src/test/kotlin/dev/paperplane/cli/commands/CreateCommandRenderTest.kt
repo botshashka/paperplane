@@ -1,21 +1,33 @@
 package dev.paperplane.cli.commands
 
 import com.github.ajalt.clikt.core.parse
+import com.google.gson.Gson
+import dev.paperplane.cli.server.PaperVersionResolver
+import dev.paperplane.cli.testing.LocalHttpServer
 import dev.paperplane.cli.testing.RenderTestBase
 import dev.paperplane.cli.ui.InteractivePrompts
 import dev.paperplane.cli.ui.RecordingTerminal
 import dev.paperplane.cli.ui.TerminalUI
 import java.io.File
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
+ * A resolver pointed at an unroutable base URL, so every lookup fails fast and the command falls
+ * back to its offline behaviour. Keeps these tests off the network without stubbing HTTP: the
+ * scaffold path only needs the version list to *abstain*, which a failed fetch does.
+ */
+private fun offlineResolver(): PaperVersionResolver =
+    PaperVersionResolver(baseUrl = "http://127.0.0.1:1/paper")
+
+/**
  * Visual regression tests for [CreateCommand]'s non-interactive path.
  *
  * Uses a test subclass that overrides `runGradleWrapper` so no real `gradle wrapper` subprocess
- * fires. Tests always pass `--paper 1.21.4` to avoid the network call to `PaperVersionResolver`.
+ * fires, and injects [offlineResolver] so nothing here reaches the network.
  *
  * The interactive prompt path is exercised separately by [InteractivePromptsRenderTest] and
  * [InteractivePromptsTest]; this file focuses on the scaffold output rendering.
@@ -27,7 +39,7 @@ class CreateCommandRenderTest : RenderTestBase() {
       ui: TerminalUI,
       prompts: InteractivePrompts,
       var nextWrapperResult: Boolean = true,
-  ) : CreateCommand(ui, prompts) {
+  ) : CreateCommand(ui, prompts, ::offlineResolver) {
     override fun runGradleWrapper(projectDir: File): Boolean = nextWrapperResult
   }
 
@@ -110,7 +122,7 @@ class CreateCommandRenderTest : RenderTestBase() {
   private class SimulatedWrapperCrash : RuntimeException("simulated wrapper crash")
 
   private class ThrowingCreateCommand(ui: TerminalUI, prompts: InteractivePrompts) :
-      CreateCommand(ui, prompts) {
+      CreateCommand(ui, prompts, ::offlineResolver) {
     override fun runGradleWrapper(projectDir: File): Boolean = throw SimulatedWrapperCrash()
   }
 
@@ -165,5 +177,70 @@ class CreateCommandRenderTest : RenderTestBase() {
     )
     val build = File(projectDir, "build.gradle.kts").readText()
     assertTrue(build.contains("Alice") || build.contains("alice"))
+  }
+
+  // ── --paper validation ──────────────────────────────────────────────
+
+  /** Serves a Fill-shaped version list so validation has something real to check against. */
+  private fun resolverServing(
+      vararg versions: String,
+      http: LocalHttpServer,
+  ): PaperVersionResolver {
+    val grouped = versions.groupBy { it.split(".").take(2).joinToString(".") }
+    http.serveText("/", Gson().toJson(mapOf("versions" to grouped)))
+    return PaperVersionResolver(baseUrl = http.baseUrl)
+  }
+
+  @Test
+  fun `validatePaperVersion accepts a version Fill lists`() {
+    val http = LocalHttpServer()
+    try {
+      val (cmd, _, _) = newCommand()
+      assertNull(
+          cmd.validatePaperVersion("26.1.2", resolverServing("26.1.2", "1.21.11", http = http))
+      )
+    } finally {
+      http.stop()
+    }
+  }
+
+  @Test
+  fun `validatePaperVersion rejects a version below the support floor`() {
+    val http = LocalHttpServer()
+    try {
+      val (cmd, _, _) = newCommand()
+      val message =
+          cmd.validatePaperVersion("1.17.1", resolverServing("1.17.1", "26.1.2", http = http))
+
+      assertTrue(message!!.contains("not supported"), message)
+    } finally {
+      http.stop()
+    }
+  }
+
+  @Test
+  fun `validatePaperVersion rejects a version that does not exist and suggests real ones`() {
+    // The failure this replaces surfaces deep inside Gradle as "Could not find
+    // io.papermc.paper:paper-api:26.9.build.+", which reads as a broken template, not a typo.
+    val http = LocalHttpServer()
+    try {
+      val (cmd, _, _) = newCommand()
+      val message =
+          cmd.validatePaperVersion("26.9", resolverServing("26.1.2", "1.21.11", http = http))
+
+      assertTrue(message!!.contains("does not exist"), message)
+      assertTrue(message.contains("26.1.2"), "should suggest a real version: $message")
+    } finally {
+      http.stop()
+    }
+  }
+
+  @Test
+  fun `validatePaperVersion abstains when the version list is unreachable`() {
+    // An explicit --paper must keep working offline; an empty list means "could not check", never
+    // "nothing exists".
+    val (cmd, _, _) = newCommand()
+
+    assertNull(cmd.validatePaperVersion("1.21.4", offlineResolver()))
   }
 }

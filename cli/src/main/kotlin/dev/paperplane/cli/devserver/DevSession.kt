@@ -257,15 +257,40 @@ internal class DevSession(
 
   fun resolveMcVersion(metadata: ProjectMetadata): String {
     val mcVersion = config.server.version ?: metadata.paperApiVersion
-    val api = Versions.apiVersion(mcVersion)
-    if (api !in Versions.SUPPORTED_API_VERSIONS) {
+    if (!Versions.isSupported(mcVersion)) {
       throw IllegalArgumentException(
-          "Paper $mcVersion (api-version $api) is not supported by this version of PaperPlane. " +
-              "Supported: ${Versions.SUPPORTED_API_VERSIONS.sorted().joinToString(", ")}. " +
-              "Please update PaperPlane or change your Paper version."
+          "Paper $mcVersion is not supported by PaperPlane, which requires " +
+              "Paper ${Versions.MIN_SUPPORTED_PAPER} or newer. " +
+              "Please change your Paper version."
       )
     }
     return mcVersion
+  }
+
+  /**
+   * The feature release of the JVM that will host the dev server. Resolved once per session —
+   * [checkJavaFloor] runs on every rebuild in the fix loop, and spawning `java -version` each time
+   * would be pure overhead.
+   */
+  private val hostJavaMajor: Int? by lazy { JavaRuntimeUtil.majorVersion(launchSpec.javaBin) }
+
+  /**
+   * Fails fast when the JVM that will host the dev server is older than the Paper it is about to
+   * run. Paper's date-based line moved the floor to Java 25, and without this the server subprocess
+   * dies with a bare `UnsupportedClassVersionError` that says nothing about which JDK to install.
+   *
+   * Advisory in one direction only: a JVM we cannot interrogate is allowed through, since refusing
+   * to launch on a failed `java -version` parse would be worse than letting Paper report it.
+   */
+  fun checkJavaFloor(mcVersion: String) {
+    val required = Versions.minimumJava(mcVersion)
+    val actual = hostJavaMajor ?: return
+    if (actual >= required) return
+    throw IllegalArgumentException(
+        "Paper $mcVersion requires Java $required, but ${launchSpec.javaBin} is Java $actual. " +
+            "Install a JDK $required+ and put it on your PATH, or point `dev.jbr` in " +
+            "paperplane.yml at a Java $required+ binary."
+    )
   }
 
   private val modeSelector = ModeSelector()
@@ -328,6 +353,7 @@ internal class DevSession(
     ui.success("Build succeeded", buildDuration)
 
     val mcVersion = resolveMcVersion(metadata)
+    checkJavaFloor(mcVersion)
     enforceHotReloadEligibility(metadata)
     val paperJar = downloadPaper(mcVersion)
     return BuildOutcome.Success(paperJar)
@@ -482,6 +508,7 @@ internal class DevSession(
     val metadata = gradle.metadata().metadataOrNull ?: return FixAttempt.BuildFailed
     return try {
       val mcVersion = resolveMcVersion(metadata)
+      checkJavaFloor(mcVersion)
       enforceHotReloadEligibility(metadata)
       FixAttempt.Success(metadata, downloader.download(mcVersion))
     } catch (

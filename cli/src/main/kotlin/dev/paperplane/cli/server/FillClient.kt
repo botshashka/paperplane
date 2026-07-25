@@ -27,6 +27,33 @@ internal data class ServerJar(
 )
 
 /**
+ * A Paper release channel, as reported on a build. This is the only trustworthy stability signal
+ * under Paper's date-based scheme: `26.2` is BETA and `26.1.1` is ALPHA, yet neither carries the
+ * `-rc`/`-pre` suffix the 1.x line used, so the version string alone cannot be trusted.
+ */
+internal enum class ReleaseChannel {
+  STABLE,
+  BETA,
+  ALPHA,
+  UNKNOWN;
+
+  companion object {
+    fun parse(raw: String?): ReleaseChannel =
+        entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: UNKNOWN
+  }
+}
+
+/**
+ * A version's platform requirements, from a Fill v3 `versions/{id}` response. [minimumJava] is the
+ * JVM release the server refuses to start below — Paper's 26.x line moved it from 21 to 25.
+ */
+internal data class VersionDetail(
+    val id: String,
+    val supported: Boolean,
+    val minimumJava: Int?,
+)
+
+/**
  * Thin client for the PaperMC Fill v3 API, shared by [PaperDownloader], [VelocityDownloader], and
  * [PaperVersionResolver]. Centralizes the required User-Agent header, the response-shape parsing,
  * and — crucially — integrity-checked jar downloads, so the three callers keep only their
@@ -77,6 +104,30 @@ internal class FillClient(
           (_, list) ->
         list.asJsonArray.map { it.asString }
       }
+
+  /**
+   * Reads the release channel from a Fill v3 `builds/latest` response. Absent or unrecognized
+   * channels degrade to [ReleaseChannel.UNKNOWN] rather than throwing — an unfamiliar channel name
+   * should make a version *ineligible* for "latest stable", not break resolution outright.
+   */
+  fun parseBuildChannel(json: String): ReleaseChannel =
+      ReleaseChannel.parse(gson.fromJson(json, JsonObject::class.java)?.get("channel")?.asString)
+
+  /**
+   * Parses a Fill v3 `versions/{id}` response into the version's support status and Java floor.
+   * Both fields are optional in practice, so each degrades independently.
+   */
+  fun parseVersionDetail(json: String): VersionDetail {
+    val version = gson.fromJson(json, JsonObject::class.java).getAsJsonObject("version")
+    val status = version.getAsJsonObject("support")?.get("status")?.asString
+    val minimumJava =
+        version.getAsJsonObject("java")?.getAsJsonObject("version")?.get("minimum")?.asInt
+    return VersionDetail(
+        id = version.get("id").asString,
+        supported = status.equals("SUPPORTED", ignoreCase = true),
+        minimumJava = minimumJava,
+    )
+  }
 
   /**
    * Downloads [jar] into [cacheDir] as [finalName], verifying advertised size + SHA-256 before

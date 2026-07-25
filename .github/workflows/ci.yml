@@ -7,11 +7,10 @@ on:
     branches: [main]
 
 # Single source for the Paper build the pinned real-server jobs gate on, so the smoke test and
-# the world-primitive E2E can never drift apart. This is the newest release in the newest
-# api-version line the CLI supports (Versions.SUPPORTED_API_VERSIONS) — deliberately NOT the
-# newest Paper, which is a 26.x build the CLI cannot yet resolve.
+# the world-primitive E2E can never drift apart. This is the newest STABLE Paper: 26.2 exists but
+# ships on the BETA channel, and the whole 1.21 line reached end of life on 2026-06-15.
 env:
-  PINNED_PAPER_VERSION: "1.21.11"
+  PINNED_PAPER_VERSION: "26.1.2"
 
 jobs:
   build:
@@ -45,10 +44,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Two JDKs on purpose. Paper 26.x refuses to start below Java 25 and the dev server launches
+      # on whatever `java` is first on PATH, so 25 must be last (setup-java points JAVA_HOME at the
+      # final entry). 21 stays installed because this repo's own Gradle toolchain targets it — the
+      # companion is deliberately compiled to Java 21 bytecode so one jar loads on both Paper lines.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            21
+            25
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -75,10 +80,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # See the smoke job: 25 last so the dev server's `java` meets Paper 26.x's floor, 21 retained
+      # for this repo's Gradle toolchain.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            21
+            25
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -96,15 +105,24 @@ jobs:
     # Drift canary: runs against whatever Paper the CLI resolves as latest. A failure here
     # means a new Paper build broke the ReflectionProbe/CPCL integration — it must not block
     # the pipeline, only warn.
+    #
+    # This used to be dead weight: `resolveLatest()` filtered through a closed api-version
+    # allowlist, so the canary silently resolved the same 1.21.x as the pin and never once saw the
+    # 26.x line it was built to watch. The allowlist is gone; it now tracks the newest stable Paper
+    # for real, and diverges from PINNED_PAPER_VERSION as soon as a newer stable ships.
     continue-on-error: true
 
     steps:
       - uses: actions/checkout@v4
 
+      # Newest-Paper canary, so it needs the newest floor: 25 last for the dev server's `java`, 21
+      # retained for this repo's Gradle toolchain.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: |
+            21
+            25
 
       - uses: gradle/actions/setup-gradle@v4
 
