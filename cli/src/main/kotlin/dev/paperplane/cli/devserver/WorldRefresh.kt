@@ -2,6 +2,8 @@ package dev.paperplane.cli.devserver
 
 import com.google.gson.annotations.SerializedName
 import dev.paperplane.cli.server.CompanionIpc
+import java.io.File
+import java.util.UUID
 
 /**
  * Request from CLI to companion: "(re)load the secondary world [worldName] from its synced
@@ -44,8 +46,36 @@ data class WorldReport(
     val worldName: String = "",
     val durationMs: Long = 0,
     val reloaded: Boolean = false,
+    /** The loaded world's UUID as a string; absent on a failure or from a companion before v6. */
+    val worldUuid: String? = null,
     val message: String? = null,
 )
+
+/**
+ * Where a running server keeps world files, as reported in the companion's `welcome`. Mirror of the
+ * companion's `WorldPaths` — same JSON shape, no cross-module dependency.
+ *
+ * Paper's two world lines disagree about this and only the server can answer without guessing: on
+ * `≤ 1.21.x` each Bukkit world is its own directory under the world container, while Paper 26.x
+ * keeps every world as a dimension directory inside the ONE level directory. Syncing a world to the
+ * wrong one of those is not a visible error — 26.x quietly imports a stray legacy directory once
+ * and deletes it, and a server asked to load a world it has no files for GENERATES an empty one. So
+ * the CLI resolves world paths from this and never from its own idea of the server's layout.
+ *
+ * [primaryWorldDir] is the primary world's own directory. It is published rather than derived
+ * because it is NOT [directoryOf] the world's name on 26.x: the world is named after the level
+ * (`world`) while its files live in the overworld dimension's directory (`overworld`).
+ */
+data class ServerWorldPaths(
+    /**
+     * Holds one directory per Bukkit world; a world named `devworld` belongs at `<this>/devworld`.
+     */
+    val worldRoot: File,
+    val primaryWorldDir: File,
+) {
+  /** Where world [worldName]'s files belong — the sync target for a world-refresh. */
+  fun directoryOf(worldName: String): File = File(worldRoot, worldName)
+}
 
 /** Outcome of waiting for a [WorldReport]; mirrors the load path's `LoadWaitResult` shapes. */
 internal sealed interface WorldWaitResult {
@@ -88,6 +118,12 @@ internal class WorldRefreshFlow(private val ipc: CompanionIpc) {
       val worldName: String,
       val companionDurationMs: Long,
       val reloaded: Boolean,
+      /**
+       * The loaded world's UUID, null when the companion reported none or an unparseable one. Two
+       * refreshed worlds sharing one UUID is the observable shape of a world cloned with its
+       * previous identity still attached — see the companion's `resolveIdentityCollision`.
+       */
+      val uuid: UUID?,
   )
 
   sealed interface RefreshResult {
@@ -111,6 +147,14 @@ internal class WorldRefreshFlow(private val ipc: CompanionIpc) {
     object ServerExited : WarmupResult
   }
 
+  /**
+   * Where this server keeps world files — the directories a sync must target for [refresh] to have
+   * anything to load. Null when the companion did not report them (a server that had no world
+   * loaded when its companion enabled, or a companion too old to publish them); callers must treat
+   * that as "cannot place world files here", not as a licence to guess a layout.
+   */
+  fun worldPaths(): ServerWorldPaths? = ipc.worldPaths()
+
   /** Asks the companion to (re)load the secondary world [worldName] from its synced files. */
   fun refresh(worldName: String, timeoutMs: Long = WORLD_OP_TIMEOUT_MS): RefreshResult {
     val requestId = newRequestId()
@@ -121,7 +165,16 @@ internal class WorldRefreshFlow(private val ipc: CompanionIpc) {
       is WorldWaitResult.Answered ->
           wait.report.let { report ->
             if (report.status == WorldOpStatus.OK) {
-              RefreshResult.Ok(RefreshedWorld(report.worldName, report.durationMs, report.reloaded))
+              RefreshResult.Ok(
+                  RefreshedWorld(
+                      report.worldName,
+                      report.durationMs,
+                      report.reloaded,
+                      // A malformed UUID reads as "not reported": the refresh itself succeeded, and
+                      // throwing here would turn an unusable extra into a failed world load.
+                      report.worldUuid?.let { runCatching { UUID.fromString(it) }.getOrNull() },
+                  )
+              )
             } else {
               RefreshResult.Failed(report.message ?: "world refresh failed")
             }

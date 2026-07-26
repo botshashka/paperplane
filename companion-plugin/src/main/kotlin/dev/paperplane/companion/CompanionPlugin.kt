@@ -91,7 +91,26 @@ class CompanionPlugin : JavaPlugin() {
           onInstantSwap = onMainThread { messageHandler.handleInstantSwap(it) },
           onWorldRefresh = onMainThread { messageHandler.handleWorldRefresh(it) },
           onWorldWarmup = onMainThread { messageHandler.handleWorldWarmup(it) },
+          // Read here, on the main thread during enable, rather than lazily when a client
+          // handshakes: that happens on the accept thread, and the world list is not its to touch.
+          // Worlds are loaded before plugins enable, so this is the earliest correct moment.
+          worldPaths = detectWorldPaths(),
       )
+
+  /**
+   * The world directories the welcome advertises, or null when they can't be read. Never fatal:
+   * this runs inside enable, where a throw would disable the companion and take the whole dev loop
+   * with it — and everything the companion does apart from placing world files works without it.
+   */
+  private fun detectWorldPaths(): WorldPaths? =
+      try {
+        WorldPaths.detect(server)
+      } catch (
+          @Suppress("TooGenericExceptionCaught") // Any server-API throw must degrade, not disable.
+          e: Exception) {
+        logger.warning("PaperPlane could not resolve this server's world directories: ${e.message}")
+        null
+      }
 
   /** Wraps [handle] so it runs on the server main thread via the scheduler. */
   private fun <T> onMainThread(handle: (T) -> Unit): (T) -> Unit = { value ->

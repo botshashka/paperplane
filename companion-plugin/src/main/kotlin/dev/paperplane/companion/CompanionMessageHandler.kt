@@ -41,11 +41,12 @@ class CompanionMessageHandler(
      */
     private val instantSwapperProvider: () -> InstantSwapper = { InstantSwapper(plugin.logger) },
     /**
-     * Builds the [WorldRefresher] on the first world request, memoized after. Worlds live in the
-     * server root for PaperPlane-managed servers.
+     * Builds the [WorldRefresher] on the first world request, memoized after. The layout is read
+     * off the live server then rather than at startup, and a server with no world loaded throws
+     * here — [answerWorldReport]'s net turns that into an answered failure instead of silence.
      */
     private val worldRefresherProvider: () -> WorldRefresher = {
-      WorldRefresher(plugin, serverRoot)
+      WorldRefresher(plugin, requireNotNull(WorldLayout.detect(plugin.server)) { NO_WORLD_LAYOUT })
     },
 ) {
   companion object {
@@ -58,6 +59,10 @@ class CompanionMessageHandler(
     private const val STATE_BUILDING = "building"
     private const val STATE_READY = "ready"
     private const val STATE_ERROR = "error"
+
+    /** Why a world request can't even be attempted; see [worldRefresherProvider]. */
+    private const val NO_WORLD_LAYOUT =
+        "cannot locate this server's world directories — no world is loaded"
   }
 
   private var instantSwapper: InstantSwapper? = null
@@ -336,6 +341,7 @@ class CompanionMessageHandler(
                   worldName = outcome.worldName,
                   durationMs = outcome.durationMs,
                   reloaded = outcome.reloaded,
+                  worldUuid = outcome.worldUuid.toString(),
               )
           is WorldRefresher.Outcome.Failed ->
               HostWorldReport(

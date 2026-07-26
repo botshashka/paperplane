@@ -1,13 +1,15 @@
-{"at":1784915979766,"dir":"send","line":"{\"type\":\"hello\",\"token\":\"ea735f5cac7297c8d2131a1b171e6eaf\",\"protocolVersion\":5}"}
-{"at":1784915979768,"dir":"recv","line":"{\"type\":\"welcome\",\"protocolVersion\":5,\"serverReady\":false,\"capability\":\"none\"}"}
-{"at":1784915981417,"dir":"recv","line":"{\"type\":\"ready\"}"}
-{"at":1784915981492,"dir":"send","line":"{\"type\":\"status\",\"state\":\"saving\"}"}
-{"at":1784915981555,"dir":"recv","line":"{\"type\":\"saveComplete\"}"}
-{"at":1784915981570,"dir":"send","line":"{\"requestId\":\"3194126e-27b3-4327-9b8a-126307802d89\",\"type\":\"worldWarmup\"}"}
-{"at":1784915981916,"dir":"recv","line":"{\"requestId\":\"3194126e-27b3-4327-9b8a-126307802d89\",\"status\":\"ok\",\"op\":\"warmup\",\"worldName\":\"paperplane_warmup\",\"durationMs\":294,\"reloaded\":false,\"type\":\"worldReport\"}"}
-{"at":1784915981922,"dir":"send","line":"{\"requestId\":\"cd9434b3-a5b3-4793-9b9e-bea8d85e34a6\",\"worldName\":\"devworld\",\"type\":\"worldRefresh\"}"}
-{"at":1784915982002,"dir":"recv","line":"{\"requestId\":\"cd9434b3-a5b3-4793-9b9e-bea8d85e34a6\",\"status\":\"ok\",\"op\":\"refresh\",\"worldName\":\"devworld\",\"durationMs\":79,\"reloaded\":false,\"type\":\"worldReport\"}"}
-{"at":1784915982003,"dir":"send","line":"{\"requestId\":\"c1eae17b-7429-4388-b895-f65550711172\",\"worldName\":\"devworld\",\"type\":\"worldRefresh\"}"}
-{"at":1784915982023,"dir":"recv","line":"{\"requestId\":\"c1eae17b-7429-4388-b895-f65550711172\",\"status\":\"ok\",\"op\":\"refresh\",\"worldName\":\"devworld\",\"durationMs\":20,\"reloaded\":true,\"type\":\"worldReport\"}"}
-{"at":1784915982023,"dir":"send","line":"{\"requestId\":\"4aa4a94a-a340-4d33-9654-9865fefc9377\",\"worldName\":\"never_synced\",\"type\":\"worldRefresh\"}"}
-{"at":1784915982025,"dir":"recv","line":"{\"requestId\":\"4aa4a94a-a340-4d33-9654-9865fefc9377\",\"status\":\"failed\",\"op\":\"refresh\",\"worldName\":\"never_synced\",\"durationMs\":1,\"reloaded\":false,\"message\":\"no world files for 'never_synced' in /private/var/folders/dm/zwl08lqx2fgb3r1d86_6sn3m0000gn/T/junit-12624857558650060304/server — world sync must complete before the refresh\",\"type\":\"worldReport\"}"}
+{"at":1785107533075,"dir":"send","line":"{\"type\":\"hello\",\"token\":\"ce0e481ab0279ab0e71d1f89e71f0e85\",\"protocolVersion\":6}"}
+{"at":1785107533077,"dir":"recv","line":"{\"type\":\"welcome\",\"protocolVersion\":6,\"serverReady\":false,\"capability\":\"none\",\"worldPaths\":{\"worldRoot\":\"/private/var/folders/dm/zwl08lqx2fgb3r1d86_6sn3m0000gn/T/junit-2167512325368478167/server/world/dimensions/minecraft\",\"primaryWorldDir\":\"/private/var/folders/dm/zwl08lqx2fgb3r1d86_6sn3m0000gn/T/junit-2167512325368478167/server/world/dimensions/minecraft/overworld\"}}"}
+{"at":1785107533780,"dir":"recv","line":"{\"type\":\"ready\"}"}
+{"at":1785107533806,"dir":"send","line":"{\"type\":\"status\",\"state\":\"saving\"}"}
+{"at":1785107533836,"dir":"recv","line":"{\"type\":\"saveComplete\"}"}
+{"at":1785107533856,"dir":"send","line":"{\"requestId\":\"f0cac11c-0c9c-461d-88f6-6bb236f2a0e4\",\"type\":\"worldWarmup\"}"}
+{"at":1785107534117,"dir":"recv","line":"{\"requestId\":\"f0cac11c-0c9c-461d-88f6-6bb236f2a0e4\",\"status\":\"ok\",\"op\":\"warmup\",\"worldName\":\"paperplane_warmup\",\"durationMs\":231,\"reloaded\":false,\"worldUuid\":\"fb49fff9-efd9-4928-b461-1bb13b2e6722\",\"type\":\"worldReport\"}"}
+{"at":1785107534125,"dir":"send","line":"{\"requestId\":\"b1b2e68c-7cc6-45c7-a101-8b39edca01e6\",\"worldName\":\"devworld\",\"type\":\"worldRefresh\"}"}
+{"at":1785107534193,"dir":"recv","line":"{\"requestId\":\"b1b2e68c-7cc6-45c7-a101-8b39edca01e6\",\"status\":\"ok\",\"op\":\"refresh\",\"worldName\":\"devworld\",\"durationMs\":67,\"reloaded\":false,\"worldUuid\":\"3fd6ba7a-6698-487b-9bb7-217071ad1ad3\",\"type\":\"worldReport\"}"}
+{"at":1785107534197,"dir":"send","line":"{\"requestId\":\"2defd9c1-7573-4bca-ae5f-cab4bcfa9e5b\",\"worldName\":\"devworld\",\"type\":\"worldRefresh\"}"}
+{"at":1785107534223,"dir":"recv","line":"{\"requestId\":\"2defd9c1-7573-4bca-ae5f-cab4bcfa9e5b\",\"status\":\"ok\",\"op\":\"refresh\",\"worldName\":\"devworld\",\"durationMs\":25,\"reloaded\":true,\"worldUuid\":\"3fd6ba7a-6698-487b-9bb7-217071ad1ad3\",\"type\":\"worldReport\"}"}
+{"at":1785107534237,"dir":"send","line":"{\"requestId\":\"464dcbba-292e-451a-ae6e-8c530c1917e6\",\"worldName\":\"devworld2\",\"type\":\"worldRefresh\"}"}
+{"at":1785107534306,"dir":"recv","line":"{\"requestId\":\"464dcbba-292e-451a-ae6e-8c530c1917e6\",\"status\":\"ok\",\"op\":\"refresh\",\"worldName\":\"devworld2\",\"durationMs\":24,\"reloaded\":false,\"worldUuid\":\"fa8ba60c-6e4d-41db-ab25-2231ca6ca8c7\",\"type\":\"worldReport\"}"}
+{"at":1785107534308,"dir":"send","line":"{\"requestId\":\"1e6e0889-9291-4c3f-82f4-f74887771031\",\"worldName\":\"never_synced\",\"type\":\"worldRefresh\"}"}
+{"at":1785107534334,"dir":"recv","line":"{\"requestId\":\"1e6e0889-9291-4c3f-82f4-f74887771031\",\"status\":\"failed\",\"op\":\"refresh\",\"worldName\":\"never_synced\",\"durationMs\":1,\"reloaded\":false,\"message\":\"no world files for 'never_synced' in /private/var/folders/dm/zwl08lqx2fgb3r1d86_6sn3m0000gn/T/junit-2167512325368478167/server/world/dimensions/minecraft — world sync must complete before the refresh\",\"type\":\"worldReport\"}"}

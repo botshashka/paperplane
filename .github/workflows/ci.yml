@@ -12,6 +12,10 @@ on:
 # publishes. The smoke-latest canary below is what tracks the newest release.
 env:
   PINNED_PAPER_VERSION: "26.1.2"
+  # The pre-26 Paper line the companion must keep working on from the same jar. Pinned beside the
+  # current line for the same reason: the world-primitive job gates on both, and which builds it
+  # gates on changes when someone bumps these lines, not when PaperMC publishes.
+  LEGACY_PAPER_VERSION: "1.21.11"
 
 jobs:
   build:
@@ -65,18 +69,28 @@ jobs:
         timeout-minutes: 10
 
   world-e2e:
-    name: Real-Paper world primitives
+    name: Real-Paper world primitives (${{ matrix.line }} Paper)
     runs-on: ubuntu-latest
     needs: build
     # Drives WorldSync / WorldRefreshFlow against a real Paper server — the only test that touches
-    # the live world-load path. Every finding this test exists for (uid.dat UUID collisions, async
+    # the live world-load path. Every finding this test exists for (world-identity collisions, async
     # chunk I/O outliving unloadWorld, cp -c degradation) was invisible to MockBukkit.
+    #
+    # Both Paper lines, because they disagree about where world files live and the companion ships
+    # as ONE jar for both (ADR 0008): 26.x keeps every world as a dimension inside the level, 1.21.x
+    # gives each its own directory. A fix for one line that breaks the other is exactly the failure
+    # a single-version leg would wave through.
     #
     # Non-blocking for now: its timings (warmup-deletion poll, save and readiness timeouts) were
     # tuned on a developer machine, and a loaded shared runner is a different machine. Promote to
     # a hard gate once it has proven stable over a handful of runs — a red check nobody trusts is
     # worse than no check.
     continue-on-error: true
+    strategy:
+      # A break on one Paper line must not cancel the other leg and hide which lines are affected.
+      fail-fast: false
+      matrix:
+        line: [pinned, legacy]
 
     steps:
       - uses: actions/checkout@v4
@@ -95,7 +109,9 @@ jobs:
         run: ./gradlew :cli:test --tests "dev.paperplane.cli.e2e.WorldRefreshE2ETest"
         env:
           PPL_E2E: "1"
-          PPL_E2E_PAPER_VERSION: ${{ env.PINNED_PAPER_VERSION }}
+          # Both Paper builds stay single-sourced in this file's env; the matrix only picks one.
+          PPL_E2E_PAPER_VERSION: >-
+            ${{ matrix.line == 'pinned' && env.PINNED_PAPER_VERSION || env.LEGACY_PAPER_VERSION }}
         timeout-minutes: 10
 
       # Gradle's console output names the failing assertion's line but not its message, and this job
@@ -105,7 +121,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: world-e2e-report
+          name: world-e2e-report-${{ matrix.line }}
           path: |
             cli/build/reports/tests/test/
             cli/build/test-results/test/

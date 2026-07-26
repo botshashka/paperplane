@@ -6,6 +6,7 @@ import dev.paperplane.cli.devserver.LoadRequest
 import dev.paperplane.cli.devserver.LoadStatus
 import dev.paperplane.cli.devserver.ReloadStrategy
 import dev.paperplane.cli.devserver.instant.RedefineCapability
+import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
@@ -217,6 +218,42 @@ class CompanionWireTest {
                 """"capability":"quantum"}"""
         ) as CompanionEvent.Welcome
     assertEquals(RedefineCapability.NONE, unknown.capability)
+  }
+
+  @Test
+  fun `decodes the welcome's world paths`() {
+    val welcome =
+        CompanionWire.decode(
+            """{"type":"welcome","protocolVersion":6,"serverReady":true,"worldPaths":""" +
+                """{"worldRoot":"/srv/world/dimensions/minecraft",""" +
+                """"primaryWorldDir":"/srv/world/dimensions/minecraft/overworld"}}"""
+        ) as CompanionEvent.Welcome
+
+    val paths = checkNotNull(welcome.worldPaths) { "the welcome's world paths must decode" }
+    assertEquals(File("/srv/world/dimensions/minecraft"), paths.worldRoot)
+    assertEquals(File("/srv/world/dimensions/minecraft/overworld"), paths.primaryWorldDir)
+    assertEquals(File("/srv/world/dimensions/minecraft/devworld"), paths.directoryOf("devworld"))
+  }
+
+  @Test
+  fun `a welcome without usable world paths reports none rather than half of them`() {
+    // Half an answer is worse than none: a caller would sync world files somewhere the server
+    // never reads and get a silently empty world instead of an error.
+    val cases =
+        listOf(
+            """{"type":"welcome","protocolVersion":6}""",
+            """{"type":"welcome","protocolVersion":6,"worldPaths":{}}""",
+            """{"type":"welcome","protocolVersion":6,"worldPaths":{"worldRoot":"/srv"}}""",
+            """{"type":"welcome","protocolVersion":6,"worldPaths":{"primaryWorldDir":"/srv/w"}}""",
+            """{"type":"welcome","protocolVersion":6,"worldPaths":""" +
+                """{"worldRoot":"","primaryWorldDir":"/srv/w"}}""",
+            """{"type":"welcome","protocolVersion":6,"worldPaths":"nonsense"}""",
+        )
+
+    for (line in cases) {
+      val welcome = CompanionWire.decode(line) as CompanionEvent.Welcome
+      assertNull(welcome.worldPaths, "must not report partial world paths for: $line")
+    }
   }
 
   @Test

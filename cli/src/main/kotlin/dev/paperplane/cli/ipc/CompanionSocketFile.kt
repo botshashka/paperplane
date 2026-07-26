@@ -28,13 +28,14 @@ object CompanionSocketFile {
    * retired flag-file protocol's `companion-config.json`/`companion-status.json` markers; version 3
    * predates the instant tier — v4 adds `instantSwap`/`instantReport`, welcome capabilities, and
    * removes the load request's `changedClasses`; v5 adds the world primitives
-   * `worldRefresh`/`worldWarmup`/`worldReport`.)
+   * `worldRefresh`/`worldWarmup`/`worldReport`; v6 adds the welcome's `worldPaths`, without which
+   * the CLI cannot know where Paper 26.x keeps world files.)
    *
    * The bump is what makes a stale companion fail the handshake with the actionable "rebuild"
    * error. Without it the versions still match, the handshake succeeds, and the first world request
    * goes unanswered — surfacing as a 30 s timeout instead of the real cause.
    */
-  const val PROTOCOL_VERSION = 5
+  const val PROTOCOL_VERSION = 6
 
   private const val FILE_NAME = "companion-socket.json"
   private const val MAX_PORT = 65535

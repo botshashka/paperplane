@@ -15,6 +15,10 @@ object ServerSync {
    * incremental sync (timestamp + size) to skip unchanged files. Skips lock files, CLI state, the
    * dev plugin jar, the companion jar, and all PaperPlane-managed config files — those come from
    * `paperplane.yml` directly via configure().
+   *
+   * `level.dat` still marks the right directories on Paper 26.x, where a level owns every world as
+   * a dimension underneath it: the one clone of `world/` carries all of them, instead of one clone
+   * per top-level `world`/`world_nether`/`world_the_end`. Both are whole-server syncs either way.
    */
   fun syncServerState(sourceDir: File, targetDir: File, devPluginJarName: String) {
     syncServerState(sourceDir, targetDir, devPluginJarName, defaultWorldSync)

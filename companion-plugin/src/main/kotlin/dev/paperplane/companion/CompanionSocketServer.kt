@@ -71,10 +71,18 @@ class CompanionSocketServer(
      * ceiling for this server. Detected once — capability is a process property.
      */
     private val capability: HostRedefineCapability = RedefineCapabilities.detect(),
+    /**
+     * Where this server keeps world files, stamped into every welcome so the CLI can sync a world
+     * to the directory the server will actually read it from. Paper's two world layouts disagree
+     * about that, and the server is the only party that can answer without guessing — so the answer
+     * travels on the wire instead of being re-derived CLI-side. Null when it could not be read (no
+     * world loaded at startup); the CLI then has no world paths and says so rather than guessing.
+     */
+    private val worldPaths: WorldPaths? = null,
 ) : CompanionIpc, AutoCloseable {
   companion object {
     /** Mirror of the CLI's `CompanionSocketFile.PROTOCOL_VERSION`. */
-    const val PROTOCOL_VERSION = 5
+    const val PROTOCOL_VERSION = 6
 
     // Wire message `type` discriminators. Mirror of the CLI's CompanionWire tags; the modules share
     // no code, so a tag introduced on one side must be added on the other.
@@ -237,6 +245,7 @@ class CompanionSocketServer(
             addProperty("protocolVersion", PROTOCOL_VERSION)
             addProperty("serverReady", serverReady)
             add("capability", gson.toJsonTree(capability))
+            worldPaths?.let { add("worldPaths", gson.toJsonTree(it)) }
           }
       writer.write(welcome.toString())
       writer.write("\n")

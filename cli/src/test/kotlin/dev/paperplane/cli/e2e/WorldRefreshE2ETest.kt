@@ -1,6 +1,7 @@
 package dev.paperplane.cli.e2e
 
 import dev.paperplane.cli.Versions
+import dev.paperplane.cli.devserver.ServerWorldPaths
 import dev.paperplane.cli.devserver.WorldRefreshFlow
 import dev.paperplane.cli.server.IncrementalSync
 import dev.paperplane.cli.server.LaunchSpec
@@ -14,7 +15,9 @@ import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
@@ -58,6 +61,10 @@ class WorldRefreshE2ETest {
       get() = System.getenv("PPL_E2E_JAVA")?.takeIf { it.isNotBlank() } ?: "java"
 
     private const val PORT = 25599
+
+    /** The synced secondary world under test, and a second clone of the same source for step 6. */
+    private const val DEV_WORLD = "devworld"
+    private const val OTHER_DEV_WORLD = "devworld2"
   }
 
   @TempDir lateinit var tempDir: File
@@ -93,11 +100,15 @@ class WorldRefreshE2ETest {
    * Runs the warmup and waits out its directory deletion. Deletion is eventually-consistent —
    * Paper's async chunk I/O can drop a late file into the directory after the unload, which the
    * companion's retry chain then removes — so poll instead of asserting immediately.
+   *
+   * [paths] is what makes this assertion real on both Paper lines: the warmup world's directory is
+   * a sibling of the level on `≤ 1.21.x` and a dimension directory INSIDE it on 26.x, and a test
+   * that watched the wrong one would pass by looking at a path nothing ever creates.
    */
-  private fun assertWarmupLeavesNothingBehind(flow: WorldRefreshFlow, serverDir: File) {
+  private fun assertWarmupLeavesNothingBehind(flow: WorldRefreshFlow, paths: ServerWorldPaths) {
     val warmup = flow.warmUp()
     assertInstanceOf(WorldRefreshFlow.WarmupResult.Ok::class.java, warmup, "warmup: $warmup")
-    val warmupDir = File(serverDir, "paperplane_warmup")
+    val warmupDir = paths.directoryOf("paperplane_warmup")
     val deleteDeadline = System.currentTimeMillis() + 10_000
     while (warmupDir.exists() && System.currentTimeMillis() < deleteDeadline) {
       Thread.sleep(200)
@@ -105,7 +116,40 @@ class WorldRefreshE2ETest {
     assertFalse(
         warmupDir.exists(),
         "the warmup world directory must be deleted; leftover: " +
-            warmupDir.walkTopDown().joinToString { it.relativeTo(serverDir).path },
+            warmupDir.walkTopDown().joinToString { it.path },
+    )
+  }
+
+  /**
+   * Syncs a SECOND clone of the same live primary world and refreshes it, asserting the two clones
+   * end up with different world UUIDs.
+   *
+   * Both clones are byte copies of a world that is loaded right now, so both arrive carrying its
+   * persisted identity — the collision the companion clears before every load. Left unresolved, `≤
+   * 1.21.x` refuses the load outright while 26.x loads it anyway with a duplicate UUID and lets
+   * `getWorld(uuid)` alias; "the two clones are distinct" is the one assertion that catches both,
+   * and the world UUID is only visible out here because the refresh reports it.
+   */
+  private fun assertClonesGetDistinctIdentities(
+      flow: WorldRefreshFlow,
+      sync: WorldSync,
+      paths: ServerWorldPaths,
+      alreadyLoaded: WorldRefreshFlow.RefreshedWorld,
+  ) {
+    sync.sync(
+        paths.primaryWorldDir,
+        paths.directoryOf(OTHER_DEV_WORLD),
+        IncrementalSync.SKIP_LOCK_FILES,
+    )
+
+    val other = flow.refresh(OTHER_DEV_WORLD)
+
+    val otherOk =
+        assertInstanceOf(WorldRefreshFlow.RefreshResult.Ok::class.java, other, "other: $other")
+    assertNotEquals(
+        alreadyLoaded.uuid ?: fail("the refresh must report a world UUID"),
+        otherOk.world.uuid ?: fail("the refresh must report a world UUID"),
+        "two clones of the same live world must not come up sharing its identity",
     )
   }
 
@@ -123,32 +167,38 @@ class WorldRefreshE2ETest {
           "the flushed save must confirm",
       )
 
-      // 2. CoW sync of the freshly-saved default world into a secondary world directory.
-      val sync = WorldSync()
-      sync.sync(
-          File(serverDir, "world"),
-          File(serverDir, "devworld"),
-          IncrementalSync.SKIP_LOCK_FILES,
-      )
-      assertTrue(File(serverDir, "devworld/level.dat").isFile, "the sync must deliver level.dat")
-
       val flow = WorldRefreshFlow(manager.ipc)
 
-      // 3. Warmup hook: throwaway world loads, unloads, and leaves no directory behind.
-      assertWarmupLeavesNothingBehind(flow, serverDir)
+      // 2. The server's own answer to "where do world files go" — Paper 26.x moved every Bukkit
+      // world inside the primary level as a dimension directory, so a sync that assumed the old
+      // <serverDir>/<name> shape would land somewhere this server never reads.
+      val paths = flow.worldPaths() ?: fail("the companion must report where world files live")
 
-      // 4. Secondary-world refresh: first load...
-      val first = flow.refresh("devworld")
+      // 3. CoW sync of the freshly-saved default world into a secondary world directory.
+      val devWorldDir = paths.directoryOf(DEV_WORLD)
+      val sync = WorldSync()
+      sync.sync(paths.primaryWorldDir, devWorldDir, IncrementalSync.SKIP_LOCK_FILES)
+      assertTrue(
+          devWorldDir.resolve("region").isDirectory,
+          "the sync must deliver the world's region data; got: " +
+              devWorldDir.list()?.joinToString().orEmpty(),
+      )
+
+      // 4. Warmup hook: throwaway world loads, unloads, and leaves no directory behind.
+      assertWarmupLeavesNothingBehind(flow, paths)
+
+      // 5. Secondary-world refresh: first load...
+      val first = flow.refresh(DEV_WORLD)
       val firstOk =
           assertInstanceOf(WorldRefreshFlow.RefreshResult.Ok::class.java, first, "first: $first")
-      assertEquals("devworld", firstOk.world.worldName)
+      assertEquals(DEV_WORLD, firstOk.world.worldName)
 
       assertFalse(firstOk.world.reloaded, "the first refresh loads, it does not reload")
 
       // ...and a repeat refresh, which must unload the previous incarnation and load anew. Without
       // this the second refresh could silently no-op (Bukkit handing back the already-loaded
       // world) and still report Ok.
-      val second = flow.refresh("devworld")
+      val second = flow.refresh(DEV_WORLD)
       val secondOk =
           assertInstanceOf(WorldRefreshFlow.RefreshResult.Ok::class.java, second, "second: $second")
       assertTrue(
@@ -156,7 +206,10 @@ class WorldRefreshE2ETest {
           "the repeat refresh must have unloaded the previous incarnation before loading",
       )
 
-      // 5. A refresh whose world was never synced fails with the real cause, not a timeout.
+      // 6. World identity: a second clone of the same live world must not share the first's UUID.
+      assertClonesGetDistinctIdentities(flow, sync, paths, secondOk.world)
+
+      // 7. A refresh whose world was never synced fails with the real cause, not a timeout.
       val missing = flow.refresh("never_synced")
       val failed =
           assertInstanceOf(

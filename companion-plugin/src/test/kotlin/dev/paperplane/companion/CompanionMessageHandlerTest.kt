@@ -669,17 +669,34 @@ class CompanionMessageHandlerTest {
 
   // ── World refresh / warmup ──────────────────────────────────────────
 
+  /**
+   * A handler whose world primitives run against an explicit world layout. The stock handler
+   * detects the layout off the live server, which MockBukkit cannot answer — that path is covered
+   * by its own failure test below and, for real, by the world-refresh E2E.
+   */
+  private fun worldHandler() =
+      CompanionMessageHandler(
+          hostingPlugin,
+          { fakeHost },
+          ipc,
+          serverRoot,
+          worldRefresherProvider = {
+            WorldRefresher(hostingPlugin, WorldLayout(WorldLayout.Kind.SEPARATE, serverRoot))
+          },
+      )
+
   @Test
   fun `a failed world refresh is answered with a failed report echoing the requestId`() {
-    // The default provider builds a real WorldRefresher against serverRoot; with no synced world
-    // files the refusal comes from the primitive and must reach the wire, never silence.
-    handler.handleWorldRefresh(HostWorldRefreshRequest(requestId = "w1", worldName = "devworld"))
+    // With no synced world files the refusal comes from the primitive itself and must reach the
+    // wire, never silence.
+    worldHandler()
+        .handleWorldRefresh(HostWorldRefreshRequest(requestId = "w1", worldName = "devworld"))
 
     val report = ipc.worldReports.single()
     assertEquals("w1", report.requestId)
     assertEquals(HostWorldOpStatus.FAILED, report.status)
     assertEquals(HostWorldOp.REFRESH, report.op)
-    assertNotNull(report.message)
+    assertTrue(report.message!!.contains("world sync"), "got: ${report.message}")
   }
 
   @Test
@@ -687,23 +704,40 @@ class CompanionMessageHandlerTest {
     File(serverRoot, "devworld").mkdirs()
     File(serverRoot, "devworld/level.dat").writeText("level")
 
-    handler.handleWorldRefresh(HostWorldRefreshRequest(requestId = "w2", worldName = "devworld"))
+    worldHandler()
+        .handleWorldRefresh(HostWorldRefreshRequest(requestId = "w2", worldName = "devworld"))
 
     val report = ipc.worldReports.single()
     assertEquals("w2", report.requestId)
     assertEquals(HostWorldOpStatus.OK, report.status)
     assertEquals(HostWorldOp.REFRESH, report.op)
     assertEquals("devworld", report.worldName)
+    assertNotNull(report.worldUuid, "the ok report must carry the loaded world's identity")
   }
 
   @Test
   fun `a world warmup is answered with an ok report`() {
-    handler.handleWorldWarmup(HostWorldWarmupRequest(requestId = "w3"))
+    worldHandler().handleWorldWarmup(HostWorldWarmupRequest(requestId = "w3"))
 
     val report = ipc.worldReports.single()
     assertEquals("w3", report.requestId)
     assertEquals(HostWorldOpStatus.OK, report.status)
     assertEquals(HostWorldOp.WARMUP, report.op)
+  }
+
+  @Test
+  fun `a world request on a server whose layout cannot be read is answered, not left hanging`() {
+    // The stock provider reads the layout off the running server; with no world loaded there is
+    // nothing to read it from, and the CLI must get that cause instead of a 30 s timeout.
+    handler.handleWorldRefresh(HostWorldRefreshRequest(requestId = "w5", worldName = "devworld"))
+
+    val report = ipc.worldReports.single()
+    assertEquals("w5", report.requestId)
+    assertEquals(HostWorldOpStatus.FAILED, report.status)
+    assertTrue(
+        report.message!!.contains("no world is loaded"),
+        "the real cause must ride the report; got: ${report.message}",
+    )
   }
 
   @Test

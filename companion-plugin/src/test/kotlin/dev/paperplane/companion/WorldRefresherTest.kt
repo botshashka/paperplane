@@ -1,6 +1,13 @@
 package dev.paperplane.companion
 
+import dev.paperplane.companion.WorldLayout.Kind
+import dev.paperplane.companion.WorldMetadataNbtTest.MetadataNbt
+import java.io.DataOutputStream
 import java.io.File
+import java.util.UUID
+import org.bukkit.World
+import org.bukkit.WorldCreator
+import org.bukkit.plugin.java.JavaPlugin
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -11,31 +18,35 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
-import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.DisabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.mockbukkit.mockbukkit.MockBukkit
 import org.mockbukkit.mockbukkit.ServerMock
 
 /**
- * Drives [WorldRefresher] directly against MockBukkit. The world container is a temp dir the tests
- * populate with (fake) world files — the refresher only checks for `level.dat` presence; actually
- * reading region files is the server's job and exercised by the real-server E2E.
+ * Drives [WorldRefresher] directly against MockBukkit, once per Paper world layout — the guard, the
+ * identity collision, and the warmup cleanup all read different files on each, and a suite that
+ * exercised only one would stay green while the companion looked at paths the other line never
+ * creates.
+ *
+ * The world root is a temp dir the tests populate with (fake) world files; whether a world "has
+ * files" is a filename question the refresher delegates to [WorldLayout], and actually reading
+ * region data is the server's job, exercised by the real-server E2E.
  */
 class WorldRefresherTest {
 
-  @TempDir lateinit var container: File
+  @TempDir lateinit var serverRoot: File
 
   private lateinit var server: ServerMock
-  private lateinit var plugin: org.bukkit.plugin.java.JavaPlugin
-  private lateinit var refresher: WorldRefresher
+  private lateinit var plugin: JavaPlugin
 
   @BeforeEach
   fun setUp() {
     server = MockBukkit.mock()
     plugin = MockBukkit.createMockPlugin("PaperPlane")
-    refresher = WorldRefresher(plugin, container)
   }
 
   @AfterEach
@@ -43,25 +54,72 @@ class WorldRefresherTest {
     MockBukkit.unmock()
   }
 
-  private fun createWorldFiles(name: String) {
-    File(container, name).mkdirs()
-    File(container, "$name/level.dat").writeText("level")
+  // ── layout fixtures ─────────────────────────────────────────────────
+
+  /**
+   * The directory holding one directory per world on [kind]: the server root itself before 26.x,
+   * the primary level's dimension directory on it.
+   */
+  private fun worldRoot(kind: Kind): File =
+      when (kind) {
+        Kind.SEPARATE -> serverRoot
+        Kind.DIMENSION -> File(serverRoot, "world/dimensions/minecraft").apply { mkdirs() }
+      }
+
+  private fun layout(kind: Kind) = WorldLayout(kind, worldRoot(kind))
+
+  private fun refresher(
+      kind: Kind,
+      createWorld: (WorldCreator) -> World? = { it.createWorld() },
+      unloadWorld: (World, Boolean) -> Boolean = { w, save -> server.unloadWorld(w, save) },
+  ) = WorldRefresher(plugin, layout(kind), createWorld, unloadWorld)
+
+  /** Writes whatever makes [name] read as a synced world on [kind]. */
+  private fun createWorldFiles(kind: Kind, name: String) {
+    val dir = File(worldRoot(kind), name)
+    when (kind) {
+      Kind.SEPARATE -> {
+        dir.mkdirs()
+        File(dir, "level.dat").writeText("level")
+      }
+      Kind.DIMENSION -> File(dir, "region").mkdirs()
+    }
   }
+
+  /** Writes [name]'s persisted world identity in whatever form [kind] stores it. */
+  private fun writeIdentity(kind: Kind, name: String, uuid: UUID) {
+    val file = identityFile(kind, name)
+    file.parentFile.mkdirs()
+    when (kind) {
+      Kind.SEPARATE ->
+          DataOutputStream(file.outputStream()).use {
+            it.writeLong(uuid.mostSignificantBits)
+            it.writeLong(uuid.leastSignificantBits)
+          }
+      Kind.DIMENSION -> file.writeBytes(MetadataNbt.bytes(uuid))
+    }
+  }
+
+  private fun identityFile(kind: Kind, name: String) = layout(kind).identityFile(name)
+
+  private fun warmupDir(kind: Kind) = File(worldRoot(kind), WorldRefresher.WARMUP_WORLD_NAME)
 
   // ── refresh guards ──────────────────────────────────────────────────
 
-  @Test
-  fun `a blank world name is refused`() {
-    val outcome = refresher.refresh("")
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a blank world name is refused`(kind: Kind) {
+    val outcome = refresher(kind).refresh("")
     assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
   }
 
-  @Test
-  fun `the server's default world cannot be refreshed`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `the server's default world cannot be refreshed`(kind: Kind) {
     server.addSimpleWorld("world")
-    createWorldFiles("world")
+    createWorldFiles(kind, "world")
 
-    val outcome = refresher.refresh("world")
+    val outcome = refresher(kind).refresh("world")
 
     val failed = assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
     assertTrue(
@@ -70,42 +128,56 @@ class WorldRefresherTest {
     )
   }
 
-  @Test
-  fun `a refresh without synced world files is refused, naming the container`() {
-    val outcome = refresher.refresh("devworld")
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a refresh without synced world files is refused, naming the world root`(kind: Kind) {
+    val outcome = refresher(kind).refresh("devworld")
 
     val failed = assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
     assertTrue(
         failed.message.contains("world sync"),
         "the refusal must point at the missing sync; got: ${failed.message}",
     )
+    assertTrue(
+        failed.message.contains(worldRoot(kind).absolutePath),
+        "the refusal must name where it looked; got: ${failed.message}",
+    )
   }
 
   // ── refresh behavior ────────────────────────────────────────────────
 
-  @Test
-  fun `a first refresh loads the world as a secondary world`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a first refresh loads the world as a secondary world`(kind: Kind) {
     server.addSimpleWorld("world") // the untouched void default
-    createWorldFiles("devworld")
+    createWorldFiles(kind, "devworld")
 
-    val outcome = refresher.refresh("devworld")
+    val outcome = refresher(kind).refresh("devworld")
 
     val ok = assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, outcome)
     assertEquals("devworld", ok.worldName)
     assertNotNull(server.getWorld("devworld"), "the world must be loaded")
+    assertEquals(
+        server.getWorld("devworld")?.uid,
+        ok.worldUuid,
+        "the outcome must carry the loaded world's identity",
+    )
     assertNotNull(server.getWorld("world"), "the default world must be untouched")
   }
 
-  @Test
-  fun `a refresh works without any default world present`() {
-    createWorldFiles("devworld")
-    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher.refresh("devworld"))
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a refresh works without any default world present`(kind: Kind) {
+    createWorldFiles(kind, "devworld")
+    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher(kind).refresh("devworld"))
   }
 
-  @Test
-  fun `a repeat refresh unloads the previous incarnation and loads a fresh one`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a repeat refresh unloads the previous incarnation and loads a fresh one`(kind: Kind) {
     server.addSimpleWorld("world")
-    createWorldFiles("devworld")
+    createWorldFiles(kind, "devworld")
+    val refresher = refresher(kind)
 
     assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher.refresh("devworld"))
     val first = server.getWorld("devworld")
@@ -116,10 +188,12 @@ class WorldRefresherTest {
     assertNotSame(first, second, "the previous incarnation must have been unloaded")
   }
 
-  @Test
-  fun `players standing in the previous incarnation are parked at the default spawn`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `players standing in the previous incarnation are parked at the default spawn`(kind: Kind) {
     val defaultWorld = server.addSimpleWorld("world")
-    createWorldFiles("devworld")
+    createWorldFiles(kind, "devworld")
+    val refresher = refresher(kind)
     refresher.refresh("devworld")
     val player = server.addPlayer()
     player.teleport(server.getWorld("devworld")!!.spawnLocation)
@@ -134,72 +208,71 @@ class WorldRefresherTest {
     )
   }
 
-  private fun writeUid(worldName: String, uuid: java.util.UUID) {
-    java.io.DataOutputStream(File(container, "$worldName/uid.dat").outputStream()).use {
-      it.writeLong(uuid.mostSignificantBits)
-      it.writeLong(uuid.leastSignificantBits)
-    }
-  }
+  // ── world identity ──────────────────────────────────────────────────
 
-  @Test
-  fun `a uid dat colliding with a loaded world is deleted so a fresh UUID is minted`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `an identity colliding with a loaded world is cleared so a fresh UUID is minted`(kind: Kind) {
     val defaultWorld = server.addSimpleWorld("world")
-    createWorldFiles("devworld")
-    writeUid("devworld", defaultWorld.uid) // cloned from the live world — same UUID
+    createWorldFiles(kind, "devworld")
+    writeIdentity(kind, "devworld", defaultWorld.uid) // cloned from the live world — same UUID
 
-    val outcome = refresher.refresh("devworld")
+    val outcome = refresher(kind).refresh("devworld")
 
     assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, outcome)
     assertFalse(
-        File(container, "devworld/uid.dat").exists(),
-        "the colliding uid.dat must be removed so the server mints a fresh world UUID",
+        identityFile(kind, "devworld").exists(),
+        "the colliding identity must be removed so the server mints a fresh world UUID",
     )
   }
 
-  @Test
-  fun `a non-colliding uid dat is kept — the refreshed world keeps its stable UUID`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a non-colliding identity is kept — the refreshed world keeps its stable UUID`(kind: Kind) {
     server.addSimpleWorld("world")
-    createWorldFiles("devworld")
-    writeUid("devworld", java.util.UUID.randomUUID())
+    createWorldFiles(kind, "devworld")
+    writeIdentity(kind, "devworld", UUID.randomUUID())
 
-    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher.refresh("devworld"))
-    assertTrue(File(container, "devworld/uid.dat").exists())
+    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher(kind).refresh("devworld"))
+    assertTrue(identityFile(kind, "devworld").exists())
   }
 
-  @Test
-  fun `an unreadable uid dat is deleted rather than handed to the server`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `an unreadable identity is cleared rather than handed to the server`(kind: Kind) {
     server.addSimpleWorld("world")
-    createWorldFiles("devworld")
-    File(container, "devworld/uid.dat").writeBytes(byteArrayOf(1, 2, 3)) // truncated
+    createWorldFiles(kind, "devworld")
+    val file = identityFile(kind, "devworld")
+    file.parentFile.mkdirs()
+    file.writeBytes(byteArrayOf(1, 2, 3)) // truncated on either layout
 
-    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher.refresh("devworld"))
-    assertFalse(File(container, "devworld/uid.dat").exists())
+    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher(kind).refresh("devworld"))
+    assertFalse(file.exists())
   }
 
   // ── warmup ──────────────────────────────────────────────────────────
 
-  @Test
-  fun `warmup loads and unloads a throwaway world and deletes its directory`() {
-    val outcome = refresher.warmup()
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `warmup loads and unloads a throwaway world and deletes its directory`(kind: Kind) {
+    val outcome = refresher(kind).warmup()
 
     assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, outcome)
     assertNull(
         server.getWorld(WorldRefresher.WARMUP_WORLD_NAME),
         "the warmup world must not stay loaded",
     )
-    assertFalse(
-        File(container, WorldRefresher.WARMUP_WORLD_NAME).exists(),
-        "the warmup world's directory must be deleted",
-    )
+    assertFalse(warmupDir(kind).exists(), "the warmup world's directory must be deleted")
   }
 
-  @Test
-  fun `warmup clears a leftover directory from a crashed run before loading`() {
-    val leftover = File(container, WorldRefresher.WARMUP_WORLD_NAME)
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `warmup clears a leftover directory from a crashed run before loading`(kind: Kind) {
+    val leftover = warmupDir(kind)
     File(leftover, "region").mkdirs()
     File(leftover, "region/r.0.0.mca").writeText("stale")
 
-    val outcome = refresher.warmup()
+    val outcome = refresher(kind).warmup()
 
     assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, outcome)
     assertFalse(leftover.exists())
@@ -209,32 +282,28 @@ class WorldRefresherTest {
   // MockBukkit always succeeds, so the refusal branches are only reachable through the
   // createWorld/unloadWorld seams — the same injection WorldSync uses for its clone exec.
 
-  /** A refresher whose world calls are scripted rather than delegated to MockBukkit. */
-  private fun refresherWith(
-      createWorld: (org.bukkit.WorldCreator) -> org.bukkit.World? = { it.createWorld() },
-      unloadWorld: (org.bukkit.World, Boolean) -> Boolean = { w, save ->
-        server.unloadWorld(w, save)
-      },
-  ) = WorldRefresher(plugin, container, createWorld, unloadWorld)
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a refresh whose world the server refuses to load fails with the real cause`(kind: Kind) {
+    createWorldFiles(kind, "devworld")
 
-  @Test
-  fun `a refresh whose world the server refuses to load fails with the real cause`() {
-    createWorldFiles("devworld")
-
-    val outcome = refresherWith(createWorld = { null }).refresh("devworld")
+    val outcome = refresher(kind, createWorld = { null }).refresh("devworld")
 
     val failed = assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
     assertTrue(failed.message.contains("refused to load world 'devworld'"), failed.message)
   }
 
-  @Test
-  fun `a refresh whose previous incarnation will not unload fails instead of loading a second`() {
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a refresh whose previous incarnation will not unload fails instead of loading a second`(
+      kind: Kind
+  ) {
     server.addSimpleWorld("world")
-    createWorldFiles("devworld")
-    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher.refresh("devworld"))
+    createWorldFiles(kind, "devworld")
+    assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher(kind).refresh("devworld"))
     val stuck = server.getWorld("devworld")
 
-    val outcome = refresherWith(unloadWorld = { _, _ -> false }).refresh("devworld")
+    val outcome = refresher(kind, unloadWorld = { _, _ -> false }).refresh("devworld")
 
     val failed = assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
     assertTrue(failed.message.contains("could not unload"), failed.message)
@@ -245,17 +314,19 @@ class WorldRefresherTest {
     )
   }
 
-  @Test
-  fun `a warmup the server refuses to load fails with the real cause`() {
-    val outcome = refresherWith(createWorld = { null }).warmup()
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a warmup the server refuses to load fails with the real cause`(kind: Kind) {
+    val outcome = refresher(kind, createWorld = { null }).warmup()
 
     val failed = assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
     assertTrue(failed.message.contains("refused to load the warmup world"), failed.message)
   }
 
-  @Test
-  fun `a warmup that loads but will not unload is reported failed, not silently ok`() {
-    val outcome = refresherWith(unloadWorld = { _, _ -> false }).warmup()
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  fun `a warmup that loads but will not unload is reported failed, not silently ok`(kind: Kind) {
+    val outcome = refresher(kind, unloadWorld = { _, _ -> false }).warmup()
 
     val failed = assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
     assertTrue(failed.message.contains("could not unload the warmup world"), failed.message)
@@ -269,10 +340,9 @@ class WorldRefresherTest {
    * observable shape of Paper's async chunk I/O still holding the tree when the delete runs.
    * MockBukkit creates no directories of its own, so the test writes the tree itself.
    */
-  private fun refresherWithUndeletableWarmupDir(region: File) =
-      WorldRefresher(
-          plugin,
-          container,
+  private fun refresherWithUndeletableWarmupDir(kind: Kind, region: File) =
+      refresher(
+          kind,
           createWorld = { creator ->
             creator.createWorld()!!.also {
               region.mkdirs()
@@ -282,13 +352,14 @@ class WorldRefresherTest {
           },
       )
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(Kind::class)
   @DisabledOnOs(OS.WINDOWS) // the setup revokes POSIX write permission to force a delete failure
-  fun `a warmup directory that cannot be deleted yet is retried until it goes away`() {
-    val dir = File(container, WorldRefresher.WARMUP_WORLD_NAME)
+  fun `a warmup directory that cannot be deleted yet is retried until it goes away`(kind: Kind) {
+    val dir = warmupDir(kind)
     val region = File(dir, "region")
 
-    val outcome = refresherWithUndeletableWarmupDir(region).warmup()
+    val outcome = refresherWithUndeletableWarmupDir(kind, region).warmup()
 
     assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, outcome)
     assertTrue(dir.exists(), "the synchronous delete must have failed, arming the retry")
@@ -300,15 +371,18 @@ class WorldRefresherTest {
     assertFalse(dir.exists(), "the retry chain must remove the directory once it can")
   }
 
-  @Test
+  @ParameterizedTest
+  @EnumSource(Kind::class)
   @DisabledOnOs(OS.WINDOWS)
-  fun `a warmup directory that never becomes deletable exhausts the retries without throwing`() {
-    val dir = File(container, WorldRefresher.WARMUP_WORLD_NAME)
+  fun `a warmup directory that never becomes deletable exhausts the retries without throwing`(
+      kind: Kind
+  ) {
+    val dir = warmupDir(kind)
     val region = File(dir, "region")
 
     assertInstanceOf(
         WorldRefresher.Outcome.Ok::class.java,
-        refresherWithUndeletableWarmupDir(region).warmup(),
+        refresherWithUndeletableWarmupDir(kind, region).warmup(),
     )
     // Far more ticks than the 10 retries need: the chain must terminate, not retry forever.
     server.scheduler.performTicks(DELETE_RETRY_TICKS * 20)

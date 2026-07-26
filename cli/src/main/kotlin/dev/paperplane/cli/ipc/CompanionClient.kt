@@ -7,6 +7,7 @@ import dev.paperplane.cli.devserver.LoadReport
 import dev.paperplane.cli.devserver.LoadRequest
 import dev.paperplane.cli.devserver.LoadStatus
 import dev.paperplane.cli.devserver.LoadWaitResult
+import dev.paperplane.cli.devserver.ServerWorldPaths
 import dev.paperplane.cli.devserver.WorldRefreshRequest
 import dev.paperplane.cli.devserver.WorldReport
 import dev.paperplane.cli.devserver.WorldWaitResult
@@ -98,6 +99,15 @@ internal class CompanionClient(
   var capability: RedefineCapability = RedefineCapability.NONE
     private set
 
+  /**
+   * Where the connected server keeps world files, from the welcome handshake. Null until
+   * authenticated, and null afterwards when the companion could not read them — see
+   * [dev.paperplane.cli.devserver.ServerWorldPaths] for why the CLI never substitutes a guess.
+   */
+  @Volatile
+  var worldPaths: ServerWorldPaths? = null
+    private set
+
   private val saveCompletions = LinkedBlockingQueue<Unit>()
   private val reports = LinkedBlockingQueue<LoadReport>()
   private val instantReports = LinkedBlockingQueue<InstantSwapReport>()
@@ -168,10 +178,11 @@ internal class CompanionClient(
       synchronized(lock) {
         socket = candidate
         writer = out
-        // Publish the capability BEFORE flipping `connected`: every reader gates on isConnected,
-        // so setting it afterwards leaves a window where another thread sees a live connection
-        // whose capability still reads NONE.
+        // Publish the welcome's facts BEFORE flipping `connected`: every reader gates on
+        // isConnected, so setting them afterwards leaves a window where another thread sees a live
+        // connection whose capability still reads NONE and whose world paths are still absent.
         capability = welcome.capability
+        worldPaths = welcome.worldPaths
         connected = true
       }
       readerThread =

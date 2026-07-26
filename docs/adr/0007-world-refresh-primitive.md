@@ -1,6 +1,8 @@
 # 0007 — The world-refresh primitive: copy-on-write sync and secondary-world reload (protocol v5)
 
-**Status:** Accepted
+**Status:** Accepted (world-layout assumptions amended by
+[0008](0008-world-layout-is-a-server-reported-fact.md) — Paper 26.x moved
+secondary worlds inside the level and replaced `uid.dat`)
 **Date:** 2026-07-24
 
 ## Context
