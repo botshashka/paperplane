@@ -39,10 +39,10 @@ class WorldRefreshE2ETest {
 
   companion object {
     /**
-     * The newest stable Paper. 26.2 exists but ships on the BETA channel, and the whole 1.21 line
-     * reached end of life on 2026-06-15. Overridable with `PPL_E2E_PAPER_VERSION` so CI
-     * single-sources it alongside the smoke test's `SMOKE_PAPER_VERSION`; point it at a newer build
-     * to use this as a world-load drift canary.
+     * A pinned Paper on the date-based line, matching CI's `PINNED_PAPER_VERSION` so this and the
+     * smoke test cannot drift apart. Overridable with `PPL_E2E_PAPER_VERSION` so CI single-sources
+     * it alongside the smoke test's `SMOKE_PAPER_VERSION`; point it at a newer build to use this as
+     * a world-load drift canary.
      *
      * Note this needs a JDK 25+ on PATH — Paper's 26.x line refuses to start below Java 25.
      */

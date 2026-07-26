@@ -7,8 +7,9 @@ on:
     branches: [main]
 
 # Single source for the Paper build the pinned real-server jobs gate on, so the smoke test and
-# the world-primitive E2E can never drift apart. This is the newest STABLE Paper: 26.2 exists but
-# ships on the BETA channel, and the whole 1.21 line reached end of life on 2026-06-15.
+# the world-primitive E2E can never drift apart. Deliberately a pin and not "latest": these jobs
+# gate merges, so the Paper under them changes when someone bumps this line, not when PaperMC
+# publishes. The smoke-latest canary below is what tracks the newest release.
 env:
   PINNED_PAPER_VERSION: "26.1.2"
 
@@ -96,6 +97,21 @@ jobs:
           PPL_E2E: "1"
           PPL_E2E_PAPER_VERSION: ${{ env.PINNED_PAPER_VERSION }}
         timeout-minutes: 10
+
+      # Gradle's console output names the failing assertion's line but not its message, and this job
+      # is continue-on-error — so without the report a failure here is both non-blocking and
+      # undiagnosable, which is how it stayed invisible before.
+      - name: Upload the test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-e2e-report
+          path: |
+            cli/build/reports/tests/test/
+            cli/build/test-results/test/
+            cli/build/e2e/
+          if-no-files-found: ignore
+          retention-days: 7
 
   smoke-latest:
     name: Real-Paper smoke test (latest Paper canary)

@@ -28,8 +28,10 @@ internal data class ServerJar(
 
 /**
  * A Paper release channel, as reported on a build. This is the only trustworthy stability signal
- * under Paper's date-based scheme: `26.2` is BETA and `26.1.1` is ALPHA, yet neither carries the
- * `-rc`/`-pre` suffix the 1.x line used, so the version string alone cannot be trusted.
+ * under Paper's date-based scheme: a version on any channel is spelled exactly like a release —
+ * none carries the `-rc`/`-pre` suffix the 1.x line used — so the version string alone cannot be
+ * trusted. Channels also move (a beta is promoted to stable in place, under the same version
+ * string), which is why this is read per build rather than pinned anywhere.
  */
 internal enum class ReleaseChannel {
   STABLE,

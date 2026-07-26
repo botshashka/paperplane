@@ -188,6 +188,11 @@ class FillClientTest {
     // Golden: these are the captured payloads the resolver's stability rule depends on. Under the
     // date-based scheme neither version string carries an -rc/-pre suffix, so the channel field is
     // the only thing separating a release from a beta.
+    //
+    // The channels below are what these payloads said when captured, and that is the point — the
+    // fixtures pin the parser, not Paper's current state. 26.2 has since been promoted to STABLE
+    // in place, under the same version string, which is exactly why nothing may infer a channel
+    // from a version number.
     assertEquals(
         ReleaseChannel.STABLE,
         fill().parseBuildChannel(readTestResource("/fill/paper-26.1.2-builds-latest.json")),
