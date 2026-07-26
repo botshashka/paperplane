@@ -56,14 +56,54 @@ class ProjectTemplatesTest {
 
   // ── dependency coordinates per Paper version scheme ────────────────
 
-  private fun buildGradleFor(paperVersion: String, isKotlin: Boolean = false): String =
+  private fun buildGradleFor(
+      paperVersion: String,
+      isKotlin: Boolean = false,
+      javaRelease: Int = Versions.minimumJava(paperVersion),
+      stable: Boolean = true,
+  ): String =
       ProjectTemplates.buildGradle(
           className = "Demo",
           packageName = "com.example.demo",
           author = "example",
           paperVersion = paperVersion,
           isKotlin = isKotlin,
+          javaRelease = javaRelease,
+          stable = stable,
       )
+
+  @Test
+  fun `settingsGradle adds the foojay resolver only when asked`() {
+    assertFalse(ProjectTemplates.settingsGradle("demo").contains("foojay"))
+
+    val withResolver = ProjectTemplates.settingsGradle("demo", toolchainDownload = true)
+
+    assertTrue(withResolver.contains("org.gradle.toolchains.foojay-resolver-convention"))
+    assertTrue(withResolver.contains(Versions.FOOJAY_RESOLVER))
+    assertTrue(withResolver.contains("""rootProject.name = "demo""""))
+  }
+
+  @Test
+  fun `a pre-release scaffolds without MockBukkit`() {
+    // MockBukkit publishes one artifact per api-version and does not backfill, so there is no
+    // mockbukkit-v26.2 while 26.2 is on the beta channel. Emitting it would scaffold a project
+    // whose test compilation cannot resolve.
+    val gradle = buildGradleFor("26.2", stable = false)
+
+    assertFalse(gradle.contains("mockbukkit-v26.2:"), "no MockBukkit coordinate:\n$gradle")
+    assertTrue(gradle.contains("MockBukkit has no release for Paper 26.2 yet"))
+    // The rest of the test setup must survive the omission.
+    assertTrue(gradle.contains("org.junit.jupiter:junit-jupiter"))
+    assertTrue(gradle.contains("io.papermc.paper:paper-api:26.2.build.+"))
+  }
+
+  @Test
+  fun `the scaffolded toolchain follows the java floor it is given`() {
+    // Supplied by the caller from Fill rather than derived here, so a future Paper raising the
+    // floor lands in the scaffold without a PaperPlane release.
+    assertTrue(buildGradleFor("26.1.2", javaRelease = 29).contains("JavaLanguageVersion.of(29)"))
+    assertTrue(buildGradleFor("1.21.11").contains("JavaLanguageVersion.of(21)"))
+  }
 
   @Test
   fun `legacy Paper scaffolds the R01 SNAPSHOT paper-api coordinate`() {

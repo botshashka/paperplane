@@ -8,7 +8,6 @@ import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import dev.paperplane.cli.Versions
-import dev.paperplane.cli.server.PaperVersionChoice
 import dev.paperplane.cli.server.PaperVersionResolver
 import dev.paperplane.cli.ui.Ansi
 import dev.paperplane.cli.ui.EXIT_CANCELLED
@@ -29,6 +28,8 @@ open class CreateCommand(
      * version list.
      */
     private val newResolver: () -> PaperVersionResolver = { PaperVersionResolver() },
+    /** The local JVM's feature release, or null when it cannot be read. Injected for tests. */
+    private val hostJavaMajor: () -> Int? = { JavaRuntimeUtil.majorVersion("java") },
 ) : CliktCommand(name = "create") {
   companion object {
     private const val WRAPPER_TIMEOUT_SECONDS = 60L
@@ -62,7 +63,27 @@ open class CreateCommand(
       val useKotlin: Boolean,
       val devMode: DevMode,
       val jbr: String,
+      /**
+       * Paper's own Java floor for [paperVersion], and whether it is a released build. Both come
+       * from Fill when reachable so the scaffold tracks Paper rather than a hardcoded table; see
+       * [ProjectTemplates.buildGradle] for what each one changes.
+       */
+      val minimumJava: Int = Versions.minimumJava(paperVersion),
+      val stable: Boolean = true,
+      /** Whether to add the foojay resolver so Gradle can fetch [minimumJava] itself. */
+      val toolchainDownload: Boolean = false,
   )
+
+  /**
+   * Whether the local `java` is too old for [requiredJava], or null when it cannot be determined.
+   *
+   * A heuristic, deliberately: Gradle resolves toolchains from every JDK it can auto-detect, not
+   * just the one on PATH, so a "too old" answer means "probably needs a download", not "certainly".
+   * That is why the resolver is *offered* rather than imposed — and adding it costs nothing when
+   * the JDK does turn out to be installed, since Gradle only downloads when no local match exists.
+   */
+  private fun localJavaBelow(requiredJava: Int): Boolean? =
+      hostJavaMajor()?.let { it < requiredJava }
 
   /** Tracks a scaffold in progress so cancellation (prompt, shutdown) can roll it back. */
   private sealed class ScaffoldState {
@@ -90,6 +111,12 @@ open class CreateCommand(
   private val paperVersion by option("--paper", help = "Paper MC version").default("")
   private val author by option("--author", "-a", help = "Plugin author").default("")
   private val useKotlin by option("--kotlin", "-k", help = "Use Kotlin instead of Java").flag()
+  private val noToolchainDownload by
+      option(
+              "--no-toolchain-download",
+              help = "Don't let Gradle download the JDK this Paper version needs",
+          )
+          .flag()
 
   override fun run() {
     prompts.beginInteractiveView()
@@ -173,10 +200,8 @@ open class CreateCommand(
       return "Paper $version is not supported — PaperPlane requires " +
           "Paper ${Versions.MIN_SUPPORTED_PAPER} or newer."
     }
-    val known = resolver.allVersions()
-    if (known.isEmpty() || version in known) return null
-    val suggestions =
-        known.filter { Versions.isSupported(it) && !it.contains("-") }.take(PAPER_VERSIONS_TO_SHOW)
+    if (resolver.knows(version) != false) return null
+    val suggestions = resolver.suggestions(PAPER_VERSIONS_TO_SHOW)
     return "Paper $version does not exist." +
         if (suggestions.isEmpty()) "" else " Recent versions: ${suggestions.joinToString(", ")}."
   }
@@ -195,23 +220,12 @@ open class CreateCommand(
     // be a deliberate one. The default lands on the newest *stable* build.
     val choices =
         ui.spin("Resolving Paper versions...") {
-              newResolver().resolveChoices(PAPER_VERSIONS_TO_SHOW)
-            }
-            // Offline: keep the wizard usable on the pinned fallback rather than dead-ending.
-            .ifEmpty {
-              listOf(
-                  PaperVersionChoice(
-                      version = Versions.PAPER_FALLBACK,
-                      stable = true,
-                      supported = true,
-                      minimumJava = Versions.minimumJava(Versions.PAPER_FALLBACK),
-                  )
-              )
-            }
+          newResolver().resolveChoices(PAPER_VERSIONS_TO_SHOW)
+        }
     val newestStable = choices.indexOfFirst { it.stable }.takeIf { it >= 0 } ?: 0
     val versionLabels = choices.mapIndexed { i, c -> c.label(isLatest = i == newestStable) }
     val versionIndex = prompts.select("Paper version", versionLabels, default = newestStable)
-    val resolvedPaperVersion = choices[versionIndex].version
+    val chosen = choices[versionIndex]
 
     val langIndex = prompts.select("Language", listOf("Java", "Kotlin"))
     val isKotlin = langIndex == 1
@@ -225,6 +239,7 @@ open class CreateCommand(
     val devMode = DevMode.entries[modeIndex]
 
     val jbr = if (devMode == DevMode.HOT_RELOAD) resolveJbrSetting() else "auto"
+    val toolchainDownload = resolveToolchainDownload(chosen.version, chosen.minimumJava)
 
     createProject(
         ProjectConfig(
@@ -234,12 +249,43 @@ open class CreateCommand(
             className = className,
             packageName = resolvedPackage,
             author = resolvedAuthor,
-            paperVersion = resolvedPaperVersion,
+            paperVersion = chosen.version,
             useKotlin = isKotlin,
             devMode = devMode,
             jbr = jbr,
+            minimumJava = chosen.minimumJava,
+            stable = chosen.stable,
+            toolchainDownload = toolchainDownload,
         )
     )
+  }
+
+  /**
+   * Warns when the local JDK is older than the chosen Paper needs, and offers to let Gradle fetch
+   * the right one.
+   *
+   * Without this the mismatch surfaces on the first `ppl dev` as Gradle's "No matching toolchains
+   * found for requested specification: {languageVersion=25}" — a failure remote from its cause, in
+   * a project `ppl create` just reported as ready.
+   */
+  private fun resolveToolchainDownload(paperVersion: String, requiredJava: Int): Boolean {
+    if (localJavaBelow(requiredJava) != true) return false
+    ui.block {
+      error(
+          "Paper $paperVersion needs Java $requiredJava, but your `java` is Java ${hostJavaMajor()}."
+      )
+      status("Gradle can download JDK $requiredJava for this project on its first build.")
+    }
+    return prompts.confirm("Let Gradle download JDK $requiredJava?", default = true)
+  }
+
+  /**
+   * Reports [message] and exits non-zero. A refusal must not exit 0: a shell driving `ppl create`
+   * under `set -e` would otherwise carry on and fail later on a directory that was never created.
+   */
+  private fun abort(message: String): Nothing {
+    ui.block { error(message) }
+    throw ProgramResult(1)
   }
 
   private fun runNonInteractive() {
@@ -253,14 +299,8 @@ open class CreateCommand(
 
     ui.header(Versions.paperplaneVersion())
 
-    if (slug.isEmpty()) {
-      ui.block { error("Could not derive a project name from '$raw'") }
-      return
-    }
-    if (projectDir.exists()) {
-      ui.block { error("Directory '${projectDir.path}' already exists") }
-      return
-    }
+    if (slug.isEmpty()) abort("Could not derive a project name from '$raw'")
+    if (projectDir.exists()) abort("Directory '${projectDir.path}' already exists")
 
     val displayName = pluginName.ifEmpty { deriveDisplayName(slug) }
     val className = deriveClassName(slug)
@@ -272,9 +312,19 @@ open class CreateCommand(
         if (paperVersion.isEmpty()) {
           ui.spin("Resolving latest Paper version...") { resolver.resolveLatest() }
         } else paperVersion
-    validatePaperVersion(resolvedPaperVersion, resolver)?.let { message ->
-      ui.block { error(message) }
-      return
+    validatePaperVersion(resolvedPaperVersion, resolver)?.let { abort(it) }
+
+    val requiredJava = resolver.minimumJava(resolvedPaperVersion)
+    // Nobody to ask here, so warn and enable rather than scaffolding a project that cannot build.
+    // `--no-toolchain-download` is the opt-out for anyone who provisions JDKs themselves.
+    val needsToolchain = localJavaBelow(requiredJava) == true && !noToolchainDownload
+    if (needsToolchain) {
+      ui.block {
+        status(
+            "Paper $resolvedPaperVersion needs Java $requiredJava — adding Gradle's toolchain " +
+                "resolver so it can download one (--no-toolchain-download to skip)."
+        )
+      }
     }
 
     createProject(
@@ -289,6 +339,8 @@ open class CreateCommand(
             useKotlin = useKotlin,
             devMode = DevMode.HOT_RELOAD,
             jbr = "auto",
+            minimumJava = requiredJava,
+            toolchainDownload = needsToolchain,
         )
     )
   }
@@ -368,17 +420,19 @@ open class CreateCommand(
         c.projectDir,
         "build.gradle.kts",
         ProjectTemplates.buildGradle(
-            c.className,
-            c.packageName,
-            c.author,
-            c.paperVersion,
-            c.useKotlin,
+            className = c.className,
+            packageName = c.packageName,
+            author = c.author,
+            paperVersion = c.paperVersion,
+            isKotlin = c.useKotlin,
+            javaRelease = c.minimumJava,
+            stable = c.stable,
         ),
     )
     ProjectTemplates.writeTemplate(
         c.projectDir,
         "settings.gradle.kts",
-        ProjectTemplates.settingsGradle(c.projectName),
+        ProjectTemplates.settingsGradle(c.projectName, toolchainDownload = c.toolchainDownload),
     )
   }
 

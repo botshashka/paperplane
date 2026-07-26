@@ -1,5 +1,6 @@
 package dev.paperplane.cli.commands
 
+import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.parse
 import com.google.gson.Gson
 import dev.paperplane.cli.server.PaperVersionResolver
@@ -39,16 +40,24 @@ class CreateCommandRenderTest : RenderTestBase() {
       ui: TerminalUI,
       prompts: InteractivePrompts,
       var nextWrapperResult: Boolean = true,
-  ) : CreateCommand(ui, prompts, ::offlineResolver) {
+      hostJavaMajor: () -> Int? = { 21 },
+  ) : CreateCommand(ui, prompts, ::offlineResolver, hostJavaMajor) {
     override fun runGradleWrapper(projectDir: File): Boolean = nextWrapperResult
   }
 
   private fun newCommand(
-      wrapperResult: Boolean = true
+      wrapperResult: Boolean = true,
+      // Pinned, not probed: whether the scaffold needs a toolchain download must not depend on
+      // which JDK happens to be running the suite.
+      hostJavaMajor: () -> Int? = { 21 },
   ): Triple<TestableCreateCommand, RecordingTerminal, InteractivePrompts> {
     val (ui, terminal) = newUi()
     val prompts = newPrompts(terminal)
-    return Triple(TestableCreateCommand(ui, prompts, wrapperResult), terminal, prompts)
+    return Triple(
+        TestableCreateCommand(ui, prompts, wrapperResult, hostJavaMajor),
+        terminal,
+        prompts,
+    )
   }
 
   // CreateCommand uses `File(slug)` (a relative path) for the project dir, which resolves
@@ -78,7 +87,11 @@ class CreateCommandRenderTest : RenderTestBase() {
   fun `existing directory prints error and aborts`() {
     val projectDir = File(canonicalTempDir, "existing").apply { mkdirs() }
     val (cmd, t, _) = newCommand()
-    cmd.parse(listOf(projectDir.absolutePath, "--paper", "1.21.4"))
+    // A refusal must also be a non-zero exit, or a shell driving `ppl create` under `set -e`
+    // carries on and fails later on a directory that was never scaffolded.
+    assertThrows(ProgramResult::class.java) {
+      cmd.parse(listOf(projectDir.absolutePath, "--paper", "1.21.4"))
+    }
     assertTrue(t.writes.any { it.contains("already exists") })
   }
 
@@ -153,7 +166,9 @@ class CreateCommandRenderTest : RenderTestBase() {
     // happy-path finally block reset scaffoldState cleanly (a stale InProgress would have been
     // wiped by a shutdown hook or subsequent rollback call).
     val (cmd2, t2, _) = newCommand()
-    cmd2.parse(listOf(projectDir.absolutePath, "--paper", "1.21.4", "--name", "Keeper"))
+    assertThrows(ProgramResult::class.java) {
+      cmd2.parse(listOf(projectDir.absolutePath, "--paper", "1.21.4", "--name", "Keeper"))
+    }
     assertTrue(projectDir.exists(), "pre-existing directory must not be rolled back")
     assertTrue(t2.writes.any { it.contains("already exists") })
   }
@@ -242,5 +257,74 @@ class CreateCommandRenderTest : RenderTestBase() {
     val (cmd, _, _) = newCommand()
 
     assertNull(cmd.validatePaperVersion("1.21.4", offlineResolver()))
+  }
+
+  // ── toolchain download ──────────────────────────────────────────────
+
+  @Test
+  fun `scaffolding a Paper newer than the local JDK warns and adds the toolchain resolver`() {
+    // Without the resolver Gradle refuses to fetch a JDK and the first `ppl dev` dies with "No
+    // matching toolchains found" — a failure remote from its cause, in a project create just
+    // reported as ready.
+    val projectDir = File(canonicalTempDir, "needs-25")
+    val (cmd, t, _) = newCommand(hostJavaMajor = { 21 })
+
+    cmd.parse(listOf(projectDir.absolutePath, "--paper", "26.1.2"))
+
+    assertTrue(t.writes.any { it.contains("needs Java 25") }, "must warn about the mismatch")
+    val settings = File(projectDir, "settings.gradle.kts").readText()
+    assertTrue(settings.contains("foojay-resolver-convention"), settings)
+    // pluginManagement must precede plugins in a settings script, or Gradle rejects the file.
+    if (settings.contains("pluginManagement")) {
+      assertTrue(settings.indexOf("pluginManagement") < settings.indexOf("plugins {"), settings)
+    }
+  }
+
+  @Test
+  fun `a local JDK that already meets the floor gets no resolver and no warning`() {
+    val projectDir = File(canonicalTempDir, "has-25")
+    val (cmd, t, _) = newCommand(hostJavaMajor = { 25 })
+
+    cmd.parse(listOf(projectDir.absolutePath, "--paper", "26.1.2"))
+
+    assertFalse(File(projectDir, "settings.gradle.kts").readText().contains("foojay"))
+    assertFalse(t.writes.any { it.contains("needs Java") })
+  }
+
+  @Test
+  fun `--no-toolchain-download opts out of the resolver`() {
+    val projectDir = File(canonicalTempDir, "opted-out")
+    val (cmd, _, _) = newCommand(hostJavaMajor = { 21 })
+
+    cmd.parse(listOf(projectDir.absolutePath, "--paper", "26.1.2", "--no-toolchain-download"))
+
+    assertFalse(File(projectDir, "settings.gradle.kts").readText().contains("foojay"))
+  }
+
+  @Test
+  fun `an unreadable local java does not add the resolver`() {
+    // "Cannot tell" is not "too old" — Gradle resolves toolchains from every JDK it can detect,
+    // not just the one on PATH, so guessing here would add a resolver nobody asked for.
+    val projectDir = File(canonicalTempDir, "unknown-java")
+    val (cmd, _, _) = newCommand(hostJavaMajor = { null })
+
+    cmd.parse(listOf(projectDir.absolutePath, "--paper", "26.1.2"))
+
+    assertFalse(File(projectDir, "settings.gradle.kts").readText().contains("foojay"))
+  }
+
+  @Test
+  fun `a rejected --paper aborts with a non-zero exit and scaffolds nothing`() {
+    // The unit tests above check the message; this checks the wiring, which is the actual promise:
+    // a refused version must leave no half-made project and must fail the shell that invoked it.
+    val projectDir = File(canonicalTempDir, "rejected")
+    val (cmd, t, _) = newCommand()
+
+    assertThrows(ProgramResult::class.java) {
+      cmd.parse(listOf(projectDir.absolutePath, "--paper", "1.17.1"))
+    }
+
+    assertTrue(t.writes.any { it.contains("not supported") })
+    assertFalse(projectDir.exists(), "a refused version must not leave a project behind")
   }
 }

@@ -138,6 +138,27 @@ class MetadataTaskTest {
   }
 
   @Test
+  fun `a date-scheme paper-api coordinate reaches metadata as the full api-version`() {
+    // Every other fixture here declares a 1.x coordinate, so the scheme `ppl create` now scaffolds
+    // never travelled the real path into metadata.json. It matters end-to-end: DevSession
+    // downloads paperApiVersion verbatim, so a truncated "26.1" is a 404 from Fill, not a loose
+    // floor.
+    // No sources, so compileJava is NO-SOURCE and never resolves the coordinate: paper-api 26.x
+    // targets JVM 25 and this repo's toolchain is 21, and the api-version is read from the
+    // *declared* dependency anyway.
+    setupProject(
+        baseBuildScript.replace(
+            "io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT",
+            "io.papermc.paper:paper-api:26.1.2.build.+",
+        ),
+        createSource = false,
+    )
+    runTask("ppMetadata")
+
+    assertEquals("26.1.2", readMetadata().get("paperApiVersion").asString)
+  }
+
+  @Test
   fun `metadata depend defaults to empty list when not set`() {
     setupProject(baseBuildScript)
     runTask("ppMetadata")

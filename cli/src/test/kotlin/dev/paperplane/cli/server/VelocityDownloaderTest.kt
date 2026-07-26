@@ -62,8 +62,8 @@ class VelocityDownloaderTest {
   fun `latestVersion excludes the 4x major present in the real payload`() {
     http.serveText("/", readTestResource("/fill/velocity-project.json"))
 
-    // Guards the pin against the fixture going stale again: until Velocity 4.0.0 shipped there was
-    // no 4.x in the captured response, so this exclusion had never actually been exercised.
+    // The captured payload contains a real 4.x family, so the series pin is genuinely exercised
+    // here rather than passing because there was nothing to exclude.
     assertTrue(
         readTestResource("/fill/velocity-project.json").contains("4.0.0"),
         "fixture must contain a 4.x release for this test to mean anything",

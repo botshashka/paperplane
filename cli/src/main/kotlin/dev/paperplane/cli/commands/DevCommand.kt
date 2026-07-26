@@ -34,6 +34,13 @@ class DevCommand(
     } catch (_: PromptCancelledException) {
       ui.cancelled()
       throw ProgramResult(EXIT_CANCELLED)
+    } catch (e: IllegalArgumentException) {
+      // Startup rejections that already carry a written-for-the-user message: an unsupported Paper
+      // version, or a host JVM below Paper's Java floor. Both are reachable on the initial build,
+      // where nothing else catches them, and Clikt would otherwise print a raw stack trace over
+      // the message.
+      ui.block { error(e.message ?: "Dev server failed to start") }
+      throw ProgramResult(1)
     } finally {
       prompts.endInteractiveView()
       ui.endView()

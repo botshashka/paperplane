@@ -60,4 +60,22 @@ class ApiVersionParsingTest {
   fun `a bare version without a coordinate suffix still parses`() {
     assertEquals("1.21", plugin.parseApiVersion("1.21.4"))
   }
+
+  @Test
+  fun `a bare date-scheme version is not mistaken for the legacy scheme`() {
+    // The scheme must be decided by the leading segment, not by the presence of a `.build.`
+    // suffix. Keying off the suffix sent these down the two-segment legacy path and produced
+    // "26.1" — which MetadataTask publishes as paperApiVersion and DevSession then downloads
+    // verbatim, so the wrong answer surfaces as a 404 from Fill rather than a loose floor.
+    assertEquals("26.1.2", plugin.parseApiVersion("26.1.2"))
+    assertEquals("26.2", plugin.parseApiVersion("26.2"))
+    assertEquals("26.1.2", plugin.parseApiVersion("26.1.2-R0.1-SNAPSHOT"))
+  }
+
+  @Test
+  fun `the date-scheme rule holds for a future major`() {
+    // "is the leading segment 1?" must keep working when 27.x ships, with no edit here.
+    assertEquals("27.1.4", plugin.parseApiVersion("27.1.4.build.9-stable"))
+    assertEquals("27.1.4", plugin.parseApiVersion("27.1.4"))
+  }
 }

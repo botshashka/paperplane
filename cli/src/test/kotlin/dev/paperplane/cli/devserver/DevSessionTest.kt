@@ -1,5 +1,6 @@
 package dev.paperplane.cli.devserver
 
+import dev.paperplane.cli.Versions
 import dev.paperplane.cli.config.DevConfig
 import dev.paperplane.cli.config.DevMode
 import dev.paperplane.cli.config.PaperPlaneConfig
@@ -10,6 +11,7 @@ import dev.paperplane.cli.server.PaperDownloader
 import dev.paperplane.cli.server.PaperServerManager
 import dev.paperplane.cli.testing.DevSessionFixture
 import dev.paperplane.cli.testing.FakePaperServerManager
+import dev.paperplane.cli.testing.fakeJavaBinary
 import dev.paperplane.cli.ui.RecordingTerminal
 import dev.paperplane.cli.ui.TerminalUI
 import dev.paperplane.cli.watcher.FileWatcher
@@ -32,6 +34,9 @@ class DevSessionTest {
       jbr: String = "off",
       serverVersion: String? = null,
       mode: DevMode = DevMode.HOT_RELOAD,
+      // The static per-scheme floor, so these tests never reach Fill. The live lookup is exercised
+      // in PaperVersionResolverTest.
+      paperJavaFloor: (String) -> Int = Versions::minimumJava,
   ): DevSession {
     val config =
         PaperPlaneConfig.load(tempDir, ui).let { cfg ->
@@ -47,6 +52,7 @@ class DevSessionTest {
         downloader = PaperDownloader(File(tempDir, "cache")),
         projectDir = tempDir,
         ui = ui,
+        paperJavaFloor = paperJavaFloor,
     )
   }
 
@@ -134,8 +140,7 @@ class DevSessionTest {
   fun `resolveMcVersion accepts everything from the floor upward`() {
     val session = createSession()
     // Spans both version schemes: the gate is a floor, not an allowlist, so a newly-released Paper
-    // must pass without a PaperPlane release. That allowlist is exactly what made the CLI blind to
-    // the whole 26.x line.
+    // must pass without a PaperPlane release.
     for (version in listOf("1.18", "1.19.4", "1.20.6", "1.21.11", "26.1.2", "26.2")) {
       session.resolveMcVersion(metadata(version))
     }
@@ -143,16 +148,8 @@ class DevSessionTest {
 
   // ── checkJavaFloor ──────────────────────────────────────────────────
 
-  /**
-   * Writes a fake `java` reporting [major] from `-version`. `dev.jbr` doubles as an explicit binary
-   * path, so this pins the check to a known JVM instead of whatever the test machine has installed.
-   */
-  private fun fakeJava(major: Int): String {
-    val script = File(tempDir, "fake-java-$major.sh")
-    script.writeText("#!/bin/sh\necho 'openjdk version \"$major.0.1\" 2026-01-01' >&2\n")
-    script.setExecutable(true)
-    return script.absolutePath
-  }
+  /** `dev.jbr` doubles as an explicit binary path, which pins the check to a known JVM. */
+  private fun fakeJava(major: Int): String = fakeJavaBinary(tempDir, major)
 
   @Test
   @DisabledOnOs(OS.WINDOWS) // shell-script stub; the floor logic itself is platform-independent
@@ -186,6 +183,47 @@ class DevSessionTest {
     val session = createSession(jbr = File(tempDir, "no-such-java").absolutePath)
 
     session.checkJavaFloor("26.1.2")
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `checkJavaFloor uses Paper's live floor rather than the built-in table`() {
+    // The point of reading the floor from Fill: when Paper raises it beyond what this build of
+    // PaperPlane knows, the check must still fire instead of passing and leaving the user with a
+    // bare UnsupportedClassVersionError.
+    val session = createSession(jbr = fakeJava(25), paperJavaFloor = { 29 })
+
+    val ex = assertThrows(IllegalArgumentException::class.java) { session.checkJavaFloor("27.1.0") }
+
+    assertTrue(ex.message!!.contains("requires Java 29"), ex.message)
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `checkJavaFloor asks for the floor once per version`() {
+    var lookups = 0
+    val session =
+        createSession(
+            jbr = fakeJava(25),
+            paperJavaFloor = {
+              lookups++
+              21
+            },
+        )
+
+    repeat(5) { session.checkJavaFloor("1.21.11") }
+
+    // checkJavaFloor runs on every rebuild in the fix loop; a network round-trip per rebuild would
+    // put Fill on the inner dev loop.
+    assertEquals(1, lookups)
+  }
+
+  @Test
+  fun `checkJavaFloor does not probe a JVM PaperPlane is about to download`() {
+    // Under `jbr: on` PaperPlane picks the runtime and fetches one matching the floor, so there is
+    // nothing to verify — and probing would force the JBR download during the build, which
+    // launchSpec is lazy specifically to avoid.
+    createSession(jbr = "on").checkJavaFloor("26.1.2")
   }
 
   @Test

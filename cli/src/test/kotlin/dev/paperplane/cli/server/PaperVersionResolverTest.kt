@@ -31,6 +31,10 @@ class PaperVersionResolverTest {
 
   private fun resolver(): PaperVersionResolver = PaperVersionResolver(client, http.baseUrl)
 
+  /** The stable versions [PaperVersionResolver.resolveChoices] offers, newest-first. */
+  private fun stableVersions(count: Int): List<String> =
+      resolver().resolveChoices(count).filter { it.stable }.map { it.version }
+
   /**
    * Builds a Fill v3-shaped project response (versions grouped by release line) from a flat list,
    * and marks every one STABLE. Most tests care about selection, not stability, and leaving the
@@ -45,6 +49,15 @@ class PaperVersionResolverTest {
   private fun respondVersionList(vararg versions: String) {
     val grouped = versions.groupBy { it.split(".").take(2).joinToString(".") }
     http.serveText("/", gson.toJson(mapOf("versions" to grouped)))
+  }
+
+  /**
+   * Makes a version's channel endpoint fail outright. Distinct from leaving it unregistered: the
+   * `/` context is a prefix match, so an unregistered path answers 200 with the project list, which
+   * the resolver reads as "no channel stated" rather than "could not reach Fill".
+   */
+  private fun failChannel(version: String) {
+    http.serveStatus("/versions/$version/builds/latest", 500)
   }
 
   private fun respondChannel(version: String, channel: String) {
@@ -116,8 +129,8 @@ class PaperVersionResolverTest {
 
   @Test
   fun `resolveLatest skips a newer beta in favour of an older stable`() {
-    // The regression that made this necessary: under the date-based scheme a beta carries no -rc
-    // or -pre suffix, so the version string alone cannot rule it out.
+    // Under the date-based scheme a beta carries no -rc or -pre suffix, so the version string
+    // alone cannot rule it out — only the channel can.
     respondVersionList("26.2", "26.1.2")
     respondChannel("26.2", "BETA")
     respondChannel("26.1.2", "STABLE")
@@ -145,12 +158,68 @@ class PaperVersionResolverTest {
   }
 
   @Test
-  fun `an unreadable channel never counts as stable`() {
-    respondVersionList("26.2", "1.21.11")
-    // 26.2's channel endpoint is absent entirely.
-    respondChannel("1.21.11", "STABLE")
+  fun `a channel response without a channel field never counts as stable`() {
+    // Deliberately not 1.21.11: that is PAPER_FALLBACK, so it cannot distinguish "walked past the
+    // unreadable version and found this one stable" from "gave up and used the pin".
+    respondVersionList("26.2", "1.21.10")
+    // 26.2's builds/latest is unregistered, so it falls through to the `/` context and answers 200
+    // with the project list — a readable response that simply states no channel.
+    respondChannel("1.21.10", "STABLE")
 
-    assertEquals("1.21.11", resolver().resolveLatest())
+    assertEquals("1.21.10", resolver().resolveLatest())
+  }
+
+  @Test
+  fun `one failing channel endpoint is stepped over, not treated as a pre-release`() {
+    respondVersionList("26.2", "26.1.2", "1.21.10")
+    failChannel("26.2")
+    respondChannel("26.1.2", "STABLE")
+    respondChannel("1.21.10", "STABLE")
+
+    val choices = resolver().resolveChoices(2)
+
+    // 26.2 is omitted rather than offered as an unvetted "pre-release" row.
+    assertEquals(listOf("26.1.2", "1.21.10"), choices.map { it.version })
+    assertTrue(choices.all { it.stable })
+  }
+
+  @Test
+  fun `an unreachable channel endpoint never yields an unvetted beta as latest`() {
+    // Every channel lookup fails, so nothing can be vouched for. Handing back the newest candidate
+    // here would scaffold whatever happens to be at the head of the list — 26.2, a BETA — while
+    // claiming it is the latest release.
+    respondVersionList("26.2", "26.1.2", "1.21.10")
+    listOf("26.2", "26.1.2", "1.21.10").forEach { failChannel(it) }
+
+    assertEquals(Versions.PAPER_FALLBACK, resolver().resolveLatest())
+  }
+
+  @Test
+  fun `a total channel outage does not relabel the catalogue as pre-releases`() {
+    val versions = listOf("26.2", "26.1.2", "1.21.10", "1.21.9", "1.21.8")
+    respondVersionList(*versions.toTypedArray())
+    versions.forEach { failChannel(it) }
+
+    val choices = resolver().resolveChoices(5)
+
+    assertEquals(listOf(Versions.PAPER_FALLBACK), choices.map { it.version })
+  }
+
+  @Test
+  fun `the walk gives up after consecutive channel failures rather than probing every candidate`() {
+    val versions = listOf("26.2", "26.1.2", "1.21.10", "1.21.9", "1.21.8", "1.21.7")
+    respondVersionList(*versions.toTypedArray())
+    versions.forEach { failChannel(it) }
+    val before = http.requestCount
+
+    resolver().resolveLatest()
+
+    // 1 project fetch + at most 3 failed channel lookups; without the cap this walks all six, and
+    // against the real Fill each one costs the full request timeout.
+    assertTrue(
+        http.requestCount - before <= 4,
+        "a down Fill must not cost one timeout per candidate (was ${http.requestCount - before})",
+    )
   }
 
   @Test
@@ -270,11 +339,11 @@ class PaperVersionResolverTest {
         "1.21.10",
     )
 
-    assertEquals(listOf("1.21", "1.21.4", "1.21.10"), resolver().resolveRecent(3))
+    assertEquals(listOf("1.21.10", "1.21.4", "1.21"), stableVersions(3))
   }
 
   @Test
-  fun `resolveRecent respects count parameter`() {
+  fun `resolveChoices respects count parameter`() {
     respondVersions(
         "1.18",
         "1.18.2",
@@ -287,52 +356,52 @@ class PaperVersionResolverTest {
         "1.21.10",
     )
 
-    assertEquals(listOf("1.21.4", "1.21.10"), resolver().resolveRecent(2))
+    assertEquals(listOf("1.21.10", "1.21.4"), stableVersions(2))
   }
 
   @Test
-  fun `resolveRecent filters out versions below the floor`() {
+  fun `resolveChoices filters out versions below the floor`() {
     respondVersions("1.17.1", "1.18", "1.21.4")
 
-    assertEquals(listOf("1.18", "1.21.4"), resolver().resolveRecent(3))
+    assertEquals(listOf("1.21.4", "1.18"), stableVersions(3))
   }
 
   @Test
-  fun `resolveRecent omits non-stable versions`() {
+  fun `resolveChoices marks non-stable versions as pre-releases`() {
     respondVersionList("26.2", "26.1.2", "1.21.11")
     respondChannel("26.2", "BETA")
     respondChannel("26.1.2", "STABLE")
     respondChannel("1.21.11", "STABLE")
 
-    assertEquals(listOf("1.21.11", "26.1.2"), resolver().resolveRecent(3))
+    assertEquals(listOf("26.1.2", "1.21.11"), stableVersions(3))
   }
 
   @Test
-  fun `resolveRecent returns fallback list when nothing is above the floor`() {
+  fun `resolveChoices returns fallback when nothing is above the floor`() {
     respondVersions("1.16.5", "1.17.1")
 
-    assertEquals(listOf(Versions.PAPER_FALLBACK), resolver().resolveRecent())
+    assertEquals(listOf(Versions.PAPER_FALLBACK), stableVersions(3))
   }
 
   @Test
-  fun `resolveRecent returns fallback list on connection failure`() {
+  fun `resolveChoices returns fallback on connection failure`() {
     http.stop()
 
-    assertEquals(listOf(Versions.PAPER_FALLBACK), resolver().resolveRecent())
+    assertEquals(listOf(Versions.PAPER_FALLBACK), stableVersions(3))
   }
 
   @Test
-  fun `resolveRecent returns fallback list on non-200 response`() {
+  fun `resolveChoices returns fallback on non-200 response`() {
     http.serveStatus("/", 500)
 
-    assertEquals(listOf(Versions.PAPER_FALLBACK), resolver().resolveRecent())
+    assertEquals(listOf(Versions.PAPER_FALLBACK), stableVersions(3))
   }
 
   @Test
-  fun `resolveRecent returns all when fewer than count`() {
+  fun `resolveChoices returns all when fewer than count`() {
     respondVersions("1.21.4", "1.21.10")
 
-    assertEquals(listOf("1.21.4", "1.21.10"), resolver().resolveRecent(5))
+    assertEquals(listOf("1.21.10", "1.21.4"), stableVersions(5))
   }
 
   // ── resolveChoices ────────────────────────────────────────────────
@@ -386,12 +455,12 @@ class PaperVersionResolverTest {
   }
 
   @Test
-  fun `resolveRecent still returns count stable versions behind a wall of betas`() {
+  fun `resolveChoices still returns count stable versions behind a wall of betas`() {
     respondVersionList("26.5", "26.4", "26.3", "1.21.11", "1.21.10", "1.21.9")
     listOf("26.5", "26.4", "26.3").forEach { respondChannel(it, "BETA") }
     listOf("1.21.11", "1.21.10", "1.21.9").forEach { respondChannel(it, "STABLE") }
 
-    assertEquals(listOf("1.21.9", "1.21.10", "1.21.11"), resolver().resolveRecent(3))
+    assertEquals(listOf("1.21.11", "1.21.10", "1.21.9"), stableVersions(3))
   }
 
   @Test
@@ -402,10 +471,17 @@ class PaperVersionResolverTest {
   }
 
   @Test
-  fun `resolveChoices returns empty on connection failure`() {
+  fun `resolveChoices offers the pinned fallback on connection failure`() {
     http.stop()
 
-    assertTrue(resolver().resolveChoices().isEmpty())
+    // Never empty: the wizard must stay usable offline, and making every caller hand-build that
+    // entry is how the two copies of the fallback's defaults drifted apart.
+    val choices = resolver().resolveChoices()
+
+    assertEquals(listOf(Versions.PAPER_FALLBACK), choices.map { it.version })
+    assertTrue(choices.single().stable)
+    assertTrue(choices.single().supported)
+    assertEquals(Versions.minimumJava(Versions.PAPER_FALLBACK), choices.single().minimumJava)
   }
 
   @Test
@@ -505,14 +581,17 @@ class PaperVersionResolverTest {
   @Test
   fun `a wider query walks further than an earlier narrow one`() {
     // Memoization is per version, not "one call warms the whole list": resolveLatest stops at the
-    // first stable version, so a later resolveRecent(2) legitimately has to look one deeper. That
+    // first stable version, so a later resolveChoices(2) legitimately has to look one deeper. That
     // laziness is the point — it keeps a plain `ppl create` down to a couple of round-trips.
     respondVersions("1.21.4", "1.21.10")
     val resolver = resolver()
     assertEquals("1.21.10", resolver.resolveLatest())
     val afterLatest = http.requestCount
 
-    assertEquals(listOf("1.21.4", "1.21.10"), resolver.resolveRecent(2))
+    assertEquals(
+        listOf("1.21.10", "1.21.4"),
+        resolver.resolveChoices(2).filter { it.stable }.map { it.version },
+    )
 
     assertTrue(
         http.requestCount > afterLatest,
@@ -553,5 +632,34 @@ class PaperVersionResolverTest {
 
     assertEquals("26.2 (pre-release)", beta.label(isLatest = false))
     assertEquals("1.21.11 (end of life)", eol.label(isLatest = false))
+  }
+
+  @Test
+  fun `label combines every note it carries`() {
+    // Production-reachable: when no candidate is stable the picker defaults to index 0, so the
+    // highlighted entry really is labelled "latest" and "pre-release" at once.
+    val beta = PaperVersionChoice("26.2", stable = false, supported = true, minimumJava = 25)
+    assertEquals("26.2 (latest, pre-release)", beta.label(isLatest = true))
+
+    val worst = PaperVersionChoice("26.3", stable = false, supported = false, minimumJava = 25)
+    assertEquals("26.3 (latest, pre-release, end of life)", worst.label(isLatest = true))
+  }
+
+  @Test
+  fun `the walk stops at the candidate cap rather than probing the whole catalogue`() {
+    // Only bites when Paper publishes a long run of pre-release-only versions — the one case no
+    // other test constructs, and the one where an uncapped walk would probe every version listed.
+    val betas = (1..30).map { "26.$it" }
+    respondVersionList(*betas.toTypedArray())
+    betas.forEach { respondChannel(it, "BETA") }
+    val before = http.requestCount
+
+    // Terminates, and does not walk all 30.
+    resolver().resolveLatest()
+
+    assertTrue(
+        http.requestCount - before <= 21,
+        "expected at most 1 project fetch + 20 candidates (was ${http.requestCount - before})",
+    )
   }
 }

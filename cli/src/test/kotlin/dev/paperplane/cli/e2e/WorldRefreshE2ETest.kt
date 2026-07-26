@@ -1,5 +1,6 @@
 package dev.paperplane.cli.e2e
 
+import dev.paperplane.cli.Versions
 import dev.paperplane.cli.devserver.WorldRefreshFlow
 import dev.paperplane.cli.server.IncrementalSync
 import dev.paperplane.cli.server.LaunchSpec
@@ -8,11 +9,13 @@ import dev.paperplane.cli.server.PaperServerManager
 import dev.paperplane.cli.server.WorldSync
 import dev.paperplane.cli.ui.RecordingTerminal
 import dev.paperplane.cli.ui.TerminalUI
+import dev.paperplane.cli.util.JavaRuntimeUtil
 import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.junit.jupiter.api.io.TempDir
@@ -46,6 +49,14 @@ class WorldRefreshE2ETest {
     private val PAPER_VERSION: String
       get() = System.getenv("PPL_E2E_PAPER_VERSION")?.takeIf { it.isNotBlank() } ?: "26.1.2"
 
+    /**
+     * The JVM that hosts the Paper server, which is NOT this test's own JVM: Gradle runs the suite
+     * on the repo's Java 21 toolchain, and Paper 26.x refuses to start below 25. Defaults to PATH
+     * `java` — what the KDoc above asks CI to provide — and is overridable with `PPL_E2E_JAVA`.
+     */
+    private val SERVER_JAVA: String
+      get() = System.getenv("PPL_E2E_JAVA")?.takeIf { it.isNotBlank() } ?: "java"
+
     private const val PORT = 25599
   }
 
@@ -63,8 +74,17 @@ class WorldRefreshE2ETest {
     manager.configure()
     File(serverDir, "eula.txt").writeText("eula=true\n")
     manager.copyCompanion()
-    val javaBin = File(System.getProperty("java.home"), "bin/java").absolutePath
-    val launch = LaunchSpec(javaBin, isJbr = false, jvmArgs = listOf("-Xmx2G"), attachAgent = false)
+    // Skip rather than fail when the host JVM is too old: this job is `continue-on-error` in CI, so
+    // a hard failure here is indistinguishable from silence and would quietly cost the only
+    // real-Paper coverage of the world-load path.
+    val hostJava = JavaRuntimeUtil.majorVersion(SERVER_JAVA)
+    val required = Versions.minimumJava(PAPER_VERSION)
+    assumeTrue(
+        hostJava != null && hostJava >= required,
+        "Paper $PAPER_VERSION needs Java $required; `$SERVER_JAVA` is ${hostJava ?: "unavailable"}",
+    )
+    val launch =
+        LaunchSpec(SERVER_JAVA, isJbr = false, jvmArgs = listOf("-Xmx2G"), attachAgent = false)
     manager.start(paperJar, launch)
     return manager
   }

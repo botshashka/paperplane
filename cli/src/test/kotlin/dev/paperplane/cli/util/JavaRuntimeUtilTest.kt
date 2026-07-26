@@ -1,9 +1,11 @@
 package dev.paperplane.cli.util
 
+import dev.paperplane.cli.testing.fakeJavaBinary
 import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.DisabledOnOs
 import org.junit.jupiter.api.condition.OS
@@ -13,16 +15,7 @@ class JavaRuntimeUtilTest {
 
   @TempDir lateinit var tempDir: File
 
-  /**
-   * Writes a fake `java` that echoes [output] on stderr, the way a real JVM prints `-version`. Lets
-   * the parser be exercised against version banners this machine does not have installed.
-   */
-  private fun fakeJava(output: String): String {
-    val script = File(tempDir, "java-${output.hashCode()}.sh")
-    script.writeText("#!/bin/sh\ncat >&2 <<'BANNER'\n$output\nBANNER\n")
-    script.setExecutable(true)
-    return script.absolutePath
-  }
+  private fun fakeJava(output: String): String = fakeJavaBinary(tempDir, output)
 
   // ── majorVersion ──────────────────────────────────────────────────
 
@@ -96,7 +89,15 @@ class JavaRuntimeUtilTest {
   fun `checkIsJbr detects a JetBrains banner`() {
     val java = fakeJava("""openjdk version "21.0.6" 2025-01-21 JetBrains Runtime""")
 
-    assert(JavaRuntimeUtil.checkIsJbr(java))
+    assertTrue(JavaRuntimeUtil.checkIsJbr(java))
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `checkIsJbr detects a bare JBR banner`() {
+    // The JetBrains arm short-circuits before the JBR arm, so only a banner without "JetBrains"
+    // exercises the second half of the condition.
+    assertTrue(JavaRuntimeUtil.checkIsJbr(fakeJava("""openjdk version "21.0.6" JBR-21.0.6""")))
   }
 
   @Test

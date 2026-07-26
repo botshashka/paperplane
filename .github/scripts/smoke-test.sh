@@ -59,7 +59,10 @@ cd "$WORK_DIR/smoketest"
 # LifecycleEvents.COMMANDS re-fire: the ReflectionProbe already fails loudly when Paper RENAMES
 # the internals, but only an end-to-end dispatch catches Paper changing their BEHAVIOR (command
 # not registered, stale node executing old code, duplicate executions).
-MAIN_SRC="$(find src/main/java -name "*.java" | head -1)"
+# `-print -quit` rather than `| head -1`: under `set -euo pipefail` a missing src/main/java makes
+# find exit 1 and abort the script before the friendly message below can run, and head closing the
+# pipe early can SIGPIPE find into the same abort.
+MAIN_SRC="$(find src/main/java -name "*.java" -print -quit 2>/dev/null || true)"
 if [[ -z "$MAIN_SRC" ]]; then
   echo "FAIL: scaffolded main class not found under src/main/java."
   exit 1
@@ -98,9 +101,11 @@ DEV_PID=$!
 
 echo "==> Waiting for host load..."
 deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
+booted=0
 while [[ $(date +%s) -lt $deadline ]]; do
   if grep -qF "Enabling Smoketest" "$LOG_FILE" 2>/dev/null \
      || grep -qF "[Smoketest] Enabling SmokeTest" "$LOG_FILE" 2>/dev/null; then
+    booted=1
     break
   fi
   if grep -qF "UnsupportedPaperVersionException" "$LOG_FILE" 2>/dev/null; then
@@ -115,6 +120,15 @@ while [[ $(date +%s) -lt $deadline ]]; do
   fi
   sleep 2
 done
+
+# Without this the loop just falls through on timeout and the first invariant below reports
+# "companion onEnable likely threw" — pointing at the wrong cause for what is usually a slow boot
+# or a Java-floor rejection.
+if [[ "$booted" -ne 1 ]]; then
+  echo "FAIL: host did not load within ${TIMEOUT_SECONDS}s."
+  tail -50 "$LOG_FILE"
+  exit 1
+fi
 
 echo "==> Verifying invariants..."
 

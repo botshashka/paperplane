@@ -40,30 +40,38 @@ internal object ProjectTemplates {
     file.writeText(content)
   }
 
+  /**
+   * Renders `build.gradle.kts`.
+   *
+   * [javaRelease] is Paper's own floor for [paperVersion] — supplied by the caller because it comes
+   * from Fill when reachable. Scaffolding the wrong toolchain produces a project that compiles and
+   * then dies at server start with an `UnsupportedClassVersionError`.
+   *
+   * [stable] is false for pre-releases, which changes what test dependencies are emitted; see
+   * [buildDependenciesBlock].
+   */
   fun buildGradle(
       className: String,
       packageName: String,
       author: String,
       paperVersion: String,
       isKotlin: Boolean,
+      javaRelease: Int = Versions.minimumJava(paperVersion),
+      stable: Boolean = true,
   ): String {
-    // Paper's date-based versions (26.x) require Java 25; the 1.x line runs on 21. Scaffolding the
-    // wrong toolchain produces a project that compiles and then dies at server start with an
-    // UnsupportedClassVersionError, so this has to track the targeted Paper.
-    val javaRelease = Versions.minimumJava(paperVersion)
     val plugins = buildPluginsBlock(isKotlin)
     val kotlinBlock = buildKotlinToolchainBlock(isKotlin, javaRelease)
     val spotlessBlock = buildSpotlessBlock(isKotlin)
-    val deps = buildDependenciesBlock(paperVersion, isKotlin)
+    val deps = buildDependenciesBlock(paperVersion, isKotlin, stable)
     return renderBuildGradleTemplate(
-        className,
-        packageName,
-        author,
-        plugins,
-        kotlinBlock,
-        spotlessBlock,
-        deps,
-        javaRelease,
+        className = className,
+        packageName = packageName,
+        author = author,
+        plugins = plugins,
+        javaRelease = javaRelease,
+        kotlinBlock = kotlinBlock,
+        spotlessBlock = spotlessBlock,
+        deps = deps,
     )
   }
 
@@ -99,17 +107,36 @@ internal object ProjectTemplates {
             append("\n        }")
           }
 
-  private fun buildDependenciesBlock(paperVersion: String, isKotlin: Boolean): String {
-    val mockbukkitCoord =
-        "org.mockbukkit.mockbukkit:${Versions.mockbukkitArtifact(paperVersion)}:" +
-            Versions.mockbukkitVersion(paperVersion)
+  /**
+   * MockBukkit is emitted only for [stable] Paper versions.
+   *
+   * MockBukkit publishes one artifact per api-version and does not backfill, so it has no artifact
+   * for a version still on the beta channel. Emitting `mockbukkit-v26.2` would scaffold a project
+   * whose test compilation cannot resolve — turning "target the next Paper" into a broken build.
+   * The comment goes into the generated file so the omission reads as deliberate.
+   */
+  private fun buildDependenciesBlock(
+      paperVersion: String,
+      isKotlin: Boolean,
+      stable: Boolean,
+  ): String {
     val paperApi = "io.papermc.paper:paper-api:${Versions.paperApiCoordinate(paperVersion)}"
     return buildList {
           if (isKotlin) add("    implementation(kotlin(\"stdlib\"))")
           add("    compileOnly(\"$paperApi\")")
           add("")
           add("    testImplementation(\"$paperApi\")")
-          add("    testImplementation(\"$mockbukkitCoord\")")
+          if (stable) {
+            add(
+                "    testImplementation(\"org.mockbukkit.mockbukkit:" +
+                    "${Versions.mockbukkitArtifact(paperVersion)}:" +
+                    "${Versions.mockbukkitVersion(paperVersion)}\")"
+            )
+          } else {
+            add("    // MockBukkit has no release for Paper $paperVersion yet — it publishes one")
+            add("    // artifact per api-version and does not backfill pre-releases. Add")
+            add("    // \"org.mockbukkit.mockbukkit:mockbukkit-v$paperVersion\" once it ships.")
+          }
           add("    testImplementation(\"org.junit.jupiter:junit-jupiter:${Versions.JUNIT}\")")
           add(
               "    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher:${Versions.JUNIT}\")"
@@ -124,10 +151,10 @@ internal object ProjectTemplates {
       packageName: String,
       author: String,
       plugins: String,
+      javaRelease: Int,
       kotlinBlock: String,
       spotlessBlock: String,
       deps: String,
-      javaRelease: Int,
   ): String {
     return """
         plugins {
@@ -165,9 +192,27 @@ internal object ProjectTemplates {
         .trimIndent() + "\n"
   }
 
-  fun settingsGradle(projectName: String): String {
+  /**
+   * Teaches Gradle where to fetch a JDK when the project's toolchain is not installed locally.
+   *
+   * Gradle refuses to guess: without a resolver it fails with "No matching toolchains found" rather
+   * than downloading anything. Harmless when the JDK *is* present — Gradle prefers a local match
+   * and only reaches the network when there is none.
+   */
+  const val FOOJAY_RESOLVER_BLOCK =
+      """plugins {
+    id("org.gradle.toolchains.foojay-resolver-convention") version "${Versions.FOOJAY_RESOLVER}"
+}
+
+"""
+
+  /**
+   * [toolchainDownload] adds [FOOJAY_RESOLVER_BLOCK]; see [CreateCommand] for when it is offered.
+   */
+  fun settingsGradle(projectName: String, toolchainDownload: Boolean = false): String {
     val pluginMgmt = if (gradlePluginInMavenLocal()) PLUGIN_MANAGEMENT_BLOCK else ""
-    return pluginMgmt + "rootProject.name = \"$projectName\"\n"
+    val toolchains = if (toolchainDownload) FOOJAY_RESOLVER_BLOCK else ""
+    return pluginMgmt + toolchains + "rootProject.name = \"$projectName\"\n"
   }
 
   fun mainPluginJava(packageName: String, className: String, displayName: String) =

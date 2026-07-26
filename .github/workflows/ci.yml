@@ -80,8 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # See the smoke job: 25 last so the dev server's `java` meets Paper 26.x's floor, 21 retained
-      # for this repo's Gradle toolchain.
+      # Two JDKs — see the smoke job above for why the order matters.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -102,21 +101,16 @@ jobs:
     name: Real-Paper smoke test (latest Paper canary)
     runs-on: ubuntu-latest
     needs: build
-    # Drift canary: runs against whatever Paper the CLI resolves as latest. A failure here
-    # means a new Paper build broke the ReflectionProbe/CPCL integration — it must not block
-    # the pipeline, only warn.
-    #
-    # This used to be dead weight: `resolveLatest()` filtered through a closed api-version
-    # allowlist, so the canary silently resolved the same 1.21.x as the pin and never once saw the
-    # 26.x line it was built to watch. The allowlist is gone; it now tracks the newest stable Paper
-    # for real, and diverges from PINNED_PAPER_VERSION as soon as a newer stable ships.
+    # Drift canary: runs against whatever Paper the CLI resolves as latest, so it tracks the newest
+    # stable release and diverges from PINNED_PAPER_VERSION as soon as a newer stable ships. A
+    # failure here means a new Paper build broke the ReflectionProbe/CPCL integration — it must not
+    # block the pipeline, only warn.
     continue-on-error: true
 
     steps:
       - uses: actions/checkout@v4
 
-      # Newest-Paper canary, so it needs the newest floor: 25 last for the dev server's `java`, 21
-      # retained for this repo's Gradle toolchain.
+      # Two JDKs — see the smoke job above for why the order matters.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

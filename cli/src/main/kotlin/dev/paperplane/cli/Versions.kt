@@ -6,10 +6,9 @@ object Versions {
    * companion's [dev.paperplane.companion.host.ReflectionProbe] is the real compatibility gate and
    * fails with a precise "Unsupported Paper version" at load time if Paper's internals moved.
    *
-   * This used to be a closed allowlist of api-versions. That was the wrong shape: Paper's move to
-   * the date-based scheme (26.x) turned every new release into a version the allowlist silently
-   * filtered out, so the CLI resolved a two-families-stale Paper and the "latest Paper" CI canary
-   * watched a line that no longer existed. A floor plus a runtime probe can't rot that way.
+   * Deliberately an open floor rather than a list of known versions: an enumeration would filter
+   * out every Paper released after this build, so a new release line would silently resolve as
+   * absent. A floor plus a runtime probe cannot rot that way.
    */
   const val MIN_SUPPORTED_PAPER = "1.18"
 
@@ -20,7 +19,7 @@ object Versions {
    */
   const val PAPER_FALLBACK = "1.21.11"
 
-  // Velocity major series pin — prevents pulling Velocity 4.x, which is now published.
+  // Velocity major series pin — 4.x is published and the blue-green proxy assumes the 3.x API.
   const val VELOCITY_SERIES = "3"
 
   // Defaults for ppl create scaffolding only (new projects can change these immediately)
@@ -29,6 +28,9 @@ object Versions {
   const val SHADOW = "9.4.1"
   const val JUNIT = "5.11.4"
   const val SPOTLESS = "7.0.2"
+
+  /** Gradle's toolchain download resolver — lets a scaffold fetch the JDK its Paper needs. */
+  const val FOOJAY_RESOLVER = "1.0.0"
 
   /**
    * MockBukkit pins, per Paper version scheme. MockBukkit publishes one artifact per Paper

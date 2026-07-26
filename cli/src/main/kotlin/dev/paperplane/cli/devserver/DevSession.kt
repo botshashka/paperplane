@@ -17,12 +17,14 @@ import dev.paperplane.cli.server.JbrDownloader
 import dev.paperplane.cli.server.LaunchSpec
 import dev.paperplane.cli.server.PaperDownloader
 import dev.paperplane.cli.server.PaperServerManager
+import dev.paperplane.cli.server.PaperVersionResolver
 import dev.paperplane.cli.ui.TerminalUI
 import dev.paperplane.cli.ui.TerminalUI.PhaseEnd
 import dev.paperplane.cli.util.JavaRuntimeUtil
 import dev.paperplane.cli.util.formatDurationMs
 import dev.paperplane.cli.watcher.FileWatcher
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 
 internal class DevSession(
@@ -45,6 +47,13 @@ internal class DevSession(
      * (the render fixtures don't run a real companion, so a real waiter would block until timeout).
      */
     internal val loadResultWaiter: LoadResultWaiter = socketLoadResultWaiter(),
+    /**
+     * Paper's Java floor for a given version. Hits Fill by default, falling back to the scheme's
+     * known floor when unreachable; injected so tests can drive [checkJavaFloor] without network.
+     * Built per call rather than held, so no session pays for an HttpClient it never uses — and
+     * [requiredJavaByVersion] means it is called at most once per version anyway.
+     */
+    internal val paperJavaFloor: (String) -> Int = { PaperVersionResolver().minimumJava(it) },
 ) {
   /**
    * Holds the current config. This is `var` because the reverse-sync of `server.ops` on shutdown
@@ -268,11 +277,40 @@ internal class DevSession(
   }
 
   /**
-   * The feature release of the JVM that will host the dev server. Resolved once per session —
-   * [checkJavaFloor] runs on every rebuild in the fix loop, and spawning `java -version` each time
-   * would be pure overhead.
+   * The JVM release the targeted Paper needs, read from Fill and memoized for the session.
+   *
+   * Live rather than hardcoded: [Versions.minimumJava] only knows today's two lines, so the day
+   * Paper raises the floor again a static answer would pass this check and hand the user the bare
+   * `UnsupportedClassVersionError` the check exists to replace. Fill is the same source that
+   * publishes the version, and it falls back to the static floor when unreachable.
    */
-  private val hostJavaMajor: Int? by lazy { JavaRuntimeUtil.majorVersion(launchSpec.javaBin) }
+  private val requiredJavaByVersion = ConcurrentHashMap<String, Int>()
+
+  /**
+   * The release [resolveJava] fetches under `jbr: on`. Written by [checkJavaFloor], which always
+   * runs earlier in the build than [launchSpec] is forced, so the download targets the Paper this
+   * session is actually about to start.
+   */
+  @Volatile private var jbrTargetMajor: Int = Versions.JAVA_LEGACY
+
+  private fun requiredJava(mcVersion: String): Int =
+      requiredJavaByVersion.computeIfAbsent(mcVersion, paperJavaFloor).also { jbrTargetMajor = it }
+
+  /**
+   * The JVM that will host the dev server, known *without* resolving [launchSpec].
+   *
+   * Under `jbr: on` PaperPlane picks the runtime itself and downloads one matching the floor, so
+   * there is nothing to verify — and asking would force the ~200MB JBR download during the build,
+   * which [launchSpec] is lazy specifically to avoid. Every other setting names its binary up
+   * front.
+   */
+  private fun plannedJavaBin(): String? =
+      when (config.dev.jbr) {
+        "on" -> null
+        "auto",
+        "off" -> "java"
+        else -> config.dev.jbr
+      }
 
   /**
    * Fails fast when the JVM that will host the dev server is older than the Paper it is about to
@@ -283,13 +321,15 @@ internal class DevSession(
    * to launch on a failed `java -version` parse would be worse than letting Paper report it.
    */
   fun checkJavaFloor(mcVersion: String) {
-    val required = Versions.minimumJava(mcVersion)
-    val actual = hostJavaMajor ?: return
+    val required = requiredJava(mcVersion)
+    val javaBin = plannedJavaBin() ?: return
+    val actual = JavaRuntimeUtil.majorVersion(javaBin) ?: return
     if (actual >= required) return
     throw IllegalArgumentException(
-        "Paper $mcVersion requires Java $required, but ${launchSpec.javaBin} is Java $actual. " +
-            "Install a JDK $required+ and put it on your PATH, or point `dev.jbr` in " +
-            "paperplane.yml at a Java $required+ binary."
+        "Paper $mcVersion requires Java $required, but $javaBin is Java $actual. " +
+            "Install a JDK $required+ and put it on your PATH, set `dev.jbr: on` in " +
+            "paperplane.yml to let PaperPlane fetch one, or point `dev.jbr` at a " +
+            "Java $required+ binary."
     )
   }
 
@@ -846,9 +886,26 @@ internal class DevSession(
     return when (config.dev.jbr) {
       "auto" -> JavaRuntime("java", checkIsJbr("java"))
       "on" -> {
-        val jbrDownloader = JbrDownloader(ui)
-        val javaBin = ui.spin("Downloading JBR...") { jbrDownloader.download() }
-        JavaRuntime(javaBin.absolutePath, true)
+        // Must match the targeted Paper's floor. Downloading a fixed JBR 21 here would hand
+        // Paper 26.x a JVM it refuses to start on, and the resulting error would tell the user to
+        // point `dev.jbr` somewhere better — advice that cannot apply, because under `jbr: on`
+        // PaperPlane chose the runtime.
+        val target = jbrTargetMajor
+        runCatching {
+              val javaBin =
+                  ui.spin("Downloading JBR $target...") { JbrDownloader(ui).download("$target") }
+              JavaRuntime(javaBin.absolutePath, true)
+            }
+            // JetBrains publishes JBR per JDK line and lags new releases, so there may be no build
+            // at the floor yet. Hot-swap is a bonus; running at all is not. Fall back to PATH when
+            // it clears the floor, rather than stranding the session on a runtime that cannot
+            // exist.
+            .getOrElse { failure ->
+              val hostMajor = JavaRuntimeUtil.majorVersion("java")
+              if (hostMajor == null || hostMajor < target) throw failure
+              ui.status("No JBR for Java $target — using PATH java ($hostMajor), without hot-swap")
+              JavaRuntime("java", checkIsJbr("java"))
+            }
       }
       "off" -> JavaRuntime("java", false)
       else -> JavaRuntime(config.dev.jbr, checkIsJbr(config.dev.jbr))

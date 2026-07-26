@@ -149,19 +149,26 @@ class PaperPlanePlugin : Plugin<Project> {
   /**
    * The `api-version` implied by a declared `paper-api` coordinate.
    *
-   * The two coordinate schemes carry the api-version differently, so one regex cannot serve both:
+   * The two coordinate schemes carry the api-version differently:
    * - Legacy: `1.21.4-R0.1-SNAPSHOT` → `1.21` (the minor line).
-   * - Date-based: `26.1.2.build.74-stable` / `26.1.2.build.+` → `26.1.2` (the full id, as Paper's
-   *   own `apiVersioning.json` reports it).
+   * - Date-based: `26.1.2.build.74-stable` / `26.1.2.build.+` / `26.1.2` → `26.1.2` (the full id,
+   *   as Paper's own `apiVersioning.json` reports it).
    *
-   * Naively taking the first two segments of a date-based coordinate yields `26.1`, which Paper
-   * does still accept — so the old rule failed silently rather than loudly, declaring a looser
-   * floor than the project actually targets.
+   * The scheme is decided by the leading segment, never by the coordinate's suffix: a date-scheme
+   * version spelled without `.build.` must not fall through to the two-segment legacy rule. That
+   * would yield `26.1`, which is not merely a looser floor — [MetadataTask] publishes this value as
+   * `paperApiVersion` and `DevSession.resolveMcVersion` downloads it verbatim, so a wrong answer
+   * surfaces as a 404 from Fill.
+   *
+   * Mirrors `Versions.apiVersion` in the CLI. The two modules cannot share code — the gradle-plugin
+   * is published to user projects and cannot depend on the CLI — so a scheme change must update
+   * both.
    */
   internal fun parseApiVersion(version: String): String? {
-    val dateScheme = Regex("""^(\d+\.\d+(?:\.\d+)?)\.build\.""").find(version)
-    if (dateScheme != null) return dateScheme.groupValues[1]
-    return Regex("""^(\d+\.\d+)""").find(version)?.groupValues?.get(1)
+    val match = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?""").find(version) ?: return null
+    val (major, minor, patch) = match.destructured
+    if (major.toInt() <= 1) return "$major.$minor"
+    return if (patch.isEmpty()) "$major.$minor" else "$major.$minor.$patch"
   }
 
   /**
