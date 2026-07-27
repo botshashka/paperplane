@@ -2,6 +2,7 @@ package dev.paperplane.cli
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -79,11 +80,30 @@ class VersionsTest {
   }
 
   @Test
-  fun `mockbukkitVersion differs per scheme because the artifacts do not overlap`() {
+  fun `offline pins differ per artifact because the artifacts do not overlap`() {
     // mockbukkit-v1.21 stops at 4.110.0; mockbukkit-v26.1.2 starts at 4.111.1. A shared pin cannot
     // resolve for both, so this asymmetry is load-bearing rather than incidental.
-    assertEquals(Versions.MOCKBUKKIT_LEGACY, Versions.mockbukkitVersion("1.21.11"))
-    assertEquals(Versions.MOCKBUKKIT_DATE_SCHEME, Versions.mockbukkitVersion("26.1.2"))
+    assertEquals("4.108.0", Versions.mockbukkitOfflinePin("1.21.11"))
+    assertEquals("4.114.0", Versions.mockbukkitOfflinePin("26.1.2"))
+  }
+
+  @Test
+  fun `an artifact we have never confirmed has no offline pin`() {
+    // MockBukkit has published only mockbukkit-v1.21 and mockbukkit-v26.1.2. Everything else — a
+    // Paper newer than MockBukkit's schedule, or an old 1.x line it never covered — must resolve to
+    // null so an offline scaffold omits the dependency instead of guessing a coordinate that 404s.
+    assertNull(Versions.mockbukkitOfflinePin("26.2"))
+    assertNull(Versions.mockbukkitOfflinePin("1.20.6"))
+    assertNull(Versions.mockbukkitOfflinePin("1.18.2"))
+  }
+
+  @Test
+  fun `every offline pin is keyed by the artifact it belongs to`() {
+    // Guards the map against an entry keyed by a Paper version or a scheme name, which would make
+    // the lookup silently miss and quietly downgrade every offline scaffold.
+    Versions.MOCKBUKKIT_OFFLINE_PINS.keys.forEach {
+      assertTrue(it.startsWith("mockbukkit-v"), "not an artifact id: $it")
+    }
   }
 
   // ── paper-api coordinates ─────────────────────────────────────────

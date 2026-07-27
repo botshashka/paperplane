@@ -3,6 +3,7 @@ package dev.paperplane.cli.commands
 import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.parse
 import com.google.gson.Gson
+import dev.paperplane.cli.Versions
 import dev.paperplane.cli.server.PaperVersionResolver
 import dev.paperplane.cli.testing.LocalHttpServer
 import dev.paperplane.cli.testing.RenderTestBase
@@ -25,6 +26,14 @@ private fun offlineResolver(): PaperVersionResolver =
     PaperVersionResolver(baseUrl = "http://127.0.0.1:1/paper")
 
 /**
+ * Likewise for the MockBukkit lookup: unroutable, so it falls back to the verified pins in
+ * [Versions] and these tests neither reach Maven Central nor change behaviour when MockBukkit
+ * publishes a new artifact.
+ */
+private fun offlineCatalog(): MockBukkitCatalog =
+    MockBukkitCatalog(baseUrl = "http://127.0.0.1:1/maven2")
+
+/**
  * Visual regression tests for [CreateCommand]'s non-interactive path.
  *
  * Uses a test subclass that overrides `runGradleWrapper` so no real `gradle wrapper` subprocess
@@ -41,7 +50,7 @@ class CreateCommandRenderTest : RenderTestBase() {
       prompts: InteractivePrompts,
       var nextWrapperResult: Boolean = true,
       hostJavaMajor: () -> Int? = { 21 },
-  ) : CreateCommand(ui, prompts, ::offlineResolver, hostJavaMajor) {
+  ) : CreateCommand(ui, prompts, ::offlineResolver, ::offlineCatalog, hostJavaMajor) {
     override fun runGradleWrapper(projectDir: File): Boolean = nextWrapperResult
   }
 
@@ -135,7 +144,7 @@ class CreateCommandRenderTest : RenderTestBase() {
   private class SimulatedWrapperCrash : RuntimeException("simulated wrapper crash")
 
   private class ThrowingCreateCommand(ui: TerminalUI, prompts: InteractivePrompts) :
-      CreateCommand(ui, prompts, ::offlineResolver) {
+      CreateCommand(ui, prompts, ::offlineResolver, ::offlineCatalog) {
     override fun runGradleWrapper(projectDir: File): Boolean = throw SimulatedWrapperCrash()
   }
 
@@ -192,6 +201,69 @@ class CreateCommandRenderTest : RenderTestBase() {
     )
     val build = File(projectDir, "build.gradle.kts").readText()
     assertTrue(build.contains("Alice") || build.contains("alice"))
+  }
+
+  // ── MockBukkit: the build file and the test source must agree ──────
+
+  private fun scaffold(dirName: String, paper: String, kotlin: Boolean = false): File {
+    val projectDir = File(canonicalTempDir, dirName)
+    val (cmd, _, _) = newCommand()
+    val args = mutableListOf(projectDir.absolutePath, "--paper", paper, "--name", "Demo")
+    if (kotlin) args.add("--kotlin")
+    cmd.parse(args)
+    return projectDir
+  }
+
+  private fun testSource(projectDir: File): String =
+      projectDir
+          .walkTopDown()
+          .first { it.name.endsWith("Test.java") || it.name.endsWith("Test.kt") }
+          .readText()
+
+  @Test
+  fun `a Paper with a MockBukkit artifact scaffolds the coordinate and the mock-server test`() {
+    val dir = scaffold("has-mockbukkit", "1.21.4")
+
+    val build = File(dir, "build.gradle.kts").readText()
+    assertTrue(build.contains("org.mockbukkit.mockbukkit:mockbukkit-v1.21:4.108.0"), build)
+    assertTrue(testSource(dir).contains("MockBukkit.mock()"))
+  }
+
+  @Test
+  fun `a Paper with no MockBukkit artifact scaffolds neither the coordinate nor the import`() {
+    // Paper 26.2 is STABLE but mockbukkit-v26.2 does not exist, and there is no verified offline
+    // pin for it. Both halves of the scaffold have to drop MockBukkit together — emitting the
+    // coordinate fails to resolve, emitting only the import fails to compile.
+    val dir = scaffold("no-mockbukkit", "26.2")
+
+    val build = File(dir, "build.gradle.kts").readText()
+    assertFalse(build.contains("testImplementation(\"org.mockbukkit"), build)
+    assertTrue(build.contains("// MockBukkit has no release for Paper 26.2 yet"), build)
+
+    val test = testSource(dir)
+    assertFalse(test.contains("import org.mockbukkit"), test)
+    assertFalse(test.contains("MockBukkit.mock()"), test)
+    assertTrue(test.contains("@Test"), "still leaves a runnable test: $test")
+  }
+
+  @Test
+  fun `the Kotlin scaffold drops MockBukkit the same way`() {
+    val dir = scaffold("no-mockbukkit-kt", "26.2", kotlin = true)
+
+    val test = testSource(dir)
+    assertTrue(test.endsWith(".kt") || test.contains("fun pluginIsAJavaPlugin"), test)
+    assertFalse(test.contains("import org.mockbukkit"), test)
+  }
+
+  @Test
+  fun `every offline pin the scaffold can emit is one we verified`() {
+    // Belt-and-braces on the fallback: an entry added here by guesswork would ship an offline
+    // scaffold whose first build cannot resolve, which no other test would catch.
+    assertTrue(Versions.MOCKBUKKIT_OFFLINE_PINS.isNotEmpty())
+    Versions.MOCKBUKKIT_OFFLINE_PINS.forEach { (artifact, version) ->
+      assertTrue(artifact.startsWith("mockbukkit-v"), artifact)
+      assertTrue(version.matches(Regex("""\d+\.\d+\.\d+""")), "$artifact -> $version")
+    }
   }
 
   // ── --paper validation ──────────────────────────────────────────────

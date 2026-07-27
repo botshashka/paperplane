@@ -47,8 +47,9 @@ internal object ProjectTemplates {
    * from Fill when reachable. Scaffolding the wrong toolchain produces a project that compiles and
    * then dies at server start with an `UnsupportedClassVersionError`.
    *
-   * [stable] is false for pre-releases, which changes what test dependencies are emitted; see
-   * [buildDependenciesBlock].
+   * [mockbukkit] is the MockBukkit release [MockBukkitCatalog] confirmed exists, or null when
+   * there is none for this Paper; see [buildDependenciesBlock]. The same value must reach
+   * [testPluginJava] / [testPluginKt] — they are one decision.
    */
   fun buildGradle(
       className: String,
@@ -57,12 +58,12 @@ internal object ProjectTemplates {
       paperVersion: String,
       isKotlin: Boolean,
       javaRelease: Int = Versions.minimumJava(paperVersion),
-      stable: Boolean = true,
+      mockbukkit: MockBukkitDependency? = null,
   ): String {
     val plugins = buildPluginsBlock(isKotlin)
     val kotlinBlock = buildKotlinToolchainBlock(isKotlin, javaRelease)
     val spotlessBlock = buildSpotlessBlock(isKotlin)
-    val deps = buildDependenciesBlock(paperVersion, isKotlin, stable)
+    val deps = buildDependenciesBlock(paperVersion, isKotlin, mockbukkit)
     return renderBuildGradleTemplate(
         className = className,
         packageName = packageName,
@@ -87,38 +88,72 @@ internal object ProjectTemplates {
           }
           .joinToString("\n") { "    $it" }
 
+  // Blocks are written at their final indentation — top level at column 0, one nesting level at
+  // 4 — because they are substituted into the template *after* trimIndent, never interpolated
+  // into it. See [renderBuildGradleTemplate].
   private fun buildKotlinToolchainBlock(isKotlin: Boolean, javaRelease: Int): String =
-      if (isKotlin) "\n\n        kotlin {\n            jvmToolchain($javaRelease)\n        }"
-      else ""
+      if (isKotlin) "\n\nkotlin {\n    jvmToolchain($javaRelease)\n}" else ""
 
+  /**
+   * Spotless policies the Kotlin sources under `src` only — deliberately not the build script.
+   *
+   * `spotlessCheck` runs as part of `check`, so anything it polices must already be ktfmt-clean the
+   * moment `ppl create` finishes, or the new project fails its own first `./gradlew build`. Source
+   * templates are easy to keep clean. A build script is not: ktfmt collapses the nested `java` and
+   * `toolchain` blocks onto one line and re-indents everything to two spaces, so keeping the
+   * generated build script byte-identical to ktfmt's output would mean shipping a deliberately less
+   * readable template *and* re-breaking every scaffold whenever ktfmt changes its mind. Formatting
+   * the code the user writes is the part that earns its keep.
+   */
   private fun buildSpotlessBlock(isKotlin: Boolean): String =
       if (!isKotlin) ""
       else
           buildString {
-            append("\n\n        spotless {")
-            append("\n            kotlin {")
-            append("\n                target(\"src/**/*.kt\")")
-            append("\n                ktfmt()")
-            append("\n            }")
-            append("\n            kotlinGradle {")
-            append("\n                target(\"*.gradle.kts\")")
-            append("\n                ktfmt()")
-            append("\n            }")
-            append("\n        }")
+            append("\n\nspotless {")
+            append("\n    kotlin {")
+            append("\n        target(\"src/**/*.kt\")")
+            append("\n        ktfmt()")
+            append("\n    }")
+            append("\n}")
           }
 
   /**
-   * MockBukkit is emitted only for [stable] Paper versions.
+   * Why a scaffold has no MockBukkit, phrased for a generated file and shared by `build.gradle.kts`
+   * and the test source.
    *
-   * MockBukkit publishes one artifact per api-version and does not backfill, so it has no artifact
-   * for a version still on the beta channel. Emitting `mockbukkit-v26.2` would scaffold a project
-   * whose test compilation cannot resolve — turning "target the next Paper" into a broken build.
-   * The comment goes into the generated file so the omission reads as deliberate.
+   * Shared on purpose: omitting the dependency while still scaffolding a test that imports
+   * MockBukkit is not a degraded scaffold, it is a broken one — `compileTestJava` fails with
+   * "package org.mockbukkit.mockbukkit does not exist". The two files have to move together, so
+   * they read from one string.
+   */
+  internal fun mockbukkitAbsentNote(paperVersion: String, indent: String): List<String> {
+    val artifact = Versions.mockbukkitArtifact(paperVersion)
+    return listOf(
+        "${indent}MockBukkit has no release for Paper $paperVersion yet. It publishes one",
+        "${indent}artifact per api-version on its own schedule and never backfills, so it can",
+        "${indent}lag a Paper release by a while. Once org.mockbukkit.mockbukkit:$artifact",
+        "${indent}ships, add it as a testImplementation dependency and you can load the plugin",
+        "${indent}into a mock server with MockBukkit.load(...).",
+    )
+  }
+
+  /**
+   * Emits the confirmed [mockbukkit] coordinate, or a comment explaining its absence.
+   *
+   * The caller decides by asking Maven Central ([MockBukkitCatalog]) rather than by reading Paper's
+   * release channel. Channel was the old proxy and it was wrong: Paper 26.2 went STABLE while
+   * `mockbukkit-v26.2` still 404d, so the newest version the picker recommends scaffolded a build
+   * that could not resolve.
+   *
+   * Substituting a near-miss artifact is not an option — pairing `mockbukkit-v26.1.2` with
+   * paper-api 26.2 resolves and then dies on the scaffolded test's first line with
+   * `ServiceConfigurationError: ... RegistryAccessMock could not be instantiated`. A green build
+   * with no MockBukkit beats a red one with the wrong MockBukkit.
    */
   private fun buildDependenciesBlock(
       paperVersion: String,
       isKotlin: Boolean,
-      stable: Boolean,
+      mockbukkit: MockBukkitDependency?,
   ): String {
     val paperApi = "io.papermc.paper:paper-api:${Versions.paperApiCoordinate(paperVersion)}"
     return buildList {
@@ -126,16 +161,10 @@ internal object ProjectTemplates {
           add("    compileOnly(\"$paperApi\")")
           add("")
           add("    testImplementation(\"$paperApi\")")
-          if (stable) {
-            add(
-                "    testImplementation(\"org.mockbukkit.mockbukkit:" +
-                    "${Versions.mockbukkitArtifact(paperVersion)}:" +
-                    "${Versions.mockbukkitVersion(paperVersion)}\")"
-            )
+          if (mockbukkit != null) {
+            add("    testImplementation(\"${mockbukkit.coordinate}\")")
           } else {
-            add("    // MockBukkit has no release for Paper $paperVersion yet — it publishes one")
-            add("    // artifact per api-version and does not backfill pre-releases. Add")
-            add("    // \"org.mockbukkit.mockbukkit:mockbukkit-v$paperVersion\" once it ships.")
+            addAll(mockbukkitAbsentNote(paperVersion, indent = "    // "))
           }
           add("    testImplementation(\"org.junit.jupiter:junit-jupiter:${Versions.JUNIT}\")")
           add(
@@ -156,9 +185,13 @@ internal object ProjectTemplates {
       spotlessBlock: String,
       deps: String,
   ): String {
+    // The multi-line blocks are substituted after trimIndent, never interpolated into the literal.
+    // Kotlin interpolates first, so a value whose lines are indented less than the template's own
+    // body lowers the common indent trimIndent then strips from *everything* — which is how the
+    // scaffolded build.gradle.kts ended up with `plugins {` at column 4 and `id(...)` at column 0.
     return """
         plugins {
-        $plugins
+        %%PLUGINS%%
         }
 
         group = "$packageName"
@@ -168,7 +201,7 @@ internal object ProjectTemplates {
             toolchain {
                 languageVersion.set(JavaLanguageVersion.of($javaRelease))
             }
-        }$kotlinBlock$spotlessBlock
+        }%%KOTLIN%%%%SPOTLESS%%
 
         repositories {
             mavenCentral()
@@ -176,7 +209,7 @@ internal object ProjectTemplates {
         }
 
         dependencies {
-        $deps
+        %%DEPS%%
         }
 
         paperplane {
@@ -189,7 +222,11 @@ internal object ProjectTemplates {
             useJUnitPlatform()
         }
     """
-        .trimIndent() + "\n"
+        .trimIndent()
+        .replace("%%PLUGINS%%", plugins)
+        .replace("%%KOTLIN%%", kotlinBlock)
+        .replace("%%SPOTLESS%%", spotlessBlock)
+        .replace("%%DEPS%%", deps) + "\n"
   }
 
   /**
@@ -236,27 +273,47 @@ internal object ProjectTemplates {
     """
           .trimIndent() + "\n"
 
+  // The Kotlin scaffold applies spotless with ktfmt, and `check` (so `build`) runs
+  // spotlessKotlinCheck — so these templates must already be ktfmt-clean or a freshly created
+  // project fails its own first build. That means 2-space indents and ASCII-sorted imports
+  // (`kotlin.*` before `org.*`), which is why they do not match the 4-space Java templates.
   fun mainPluginKt(packageName: String, className: String, displayName: String) =
       """
         package $packageName
 
         import org.bukkit.plugin.java.JavaPlugin
 
-        class $className : JavaPlugin() {
-            override fun onEnable() {
-                saveDefaultConfig()
-                logger.info("$displayName enabled!")
-            }
+        // `open` because Kotlin classes are final by default and MockBukkit loads a plugin by
+        // generating a ByteBuddy subclass of it — a final class fails the scaffolded test with
+        // "Cannot subclass primitive, array or final types".
+        open class $className : JavaPlugin() {
+          override fun onEnable() {
+            saveDefaultConfig()
+            logger.info("$displayName enabled!")
+          }
 
-            override fun onDisable() {
-                logger.info("$displayName disabled!")
-            }
+          override fun onDisable() {
+            logger.info("$displayName disabled!")
+          }
         }
     """
           .trimIndent() + "\n"
 
-  fun testPluginJava(packageName: String, className: String) =
-      """
+  /**
+   * The scaffolded test. Loads the plugin into a mock server when [mockbukkit] is available;
+   * otherwise falls back to a test that needs only paper-api, so `./gradlew test` is green either
+   * way — see [mockbukkitAbsentNote].
+   */
+  fun testPluginJava(
+      packageName: String,
+      className: String,
+      paperVersion: String,
+      mockbukkit: MockBukkitDependency?,
+  ): String {
+    if (mockbukkit == null) {
+      return testPluginWithoutMockBukkitJava(packageName, className, paperVersion)
+    }
+    return """
         package $packageName;
 
         import org.junit.jupiter.api.AfterEach;
@@ -288,41 +345,110 @@ internal object ProjectTemplates {
             }
         }
     """
-          .trimIndent() + "\n"
+        .trimIndent() + "\n"
+  }
 
-  fun testPluginKt(packageName: String, className: String) =
-      """
+  private fun testPluginWithoutMockBukkitJava(
+      packageName: String,
+      className: String,
+      paperVersion: String,
+  ): String {
+    // Substituted after trimIndent, never interpolated into the literal: a multi-line value
+    // interpolated at column 0 would reset the common indent and flatten the whole template.
+    return """
+        package $packageName;
+
+        import org.bukkit.plugin.java.JavaPlugin;
+        import org.junit.jupiter.api.Test;
+
+        import static org.junit.jupiter.api.Assertions.assertTrue;
+
+        $MOCKBUKKIT_NOTE_PLACEHOLDER
+        class ${className}Test {
+            @Test
+            void pluginIsAJavaPlugin() {
+                assertTrue(JavaPlugin.class.isAssignableFrom(${className}.class));
+            }
+        }
+    """
+        .trimIndent()
+        .withMockbukkitNote(paperVersion) + "\n"
+  }
+
+  private const val MOCKBUKKIT_NOTE_PLACEHOLDER = "%%MOCKBUKKIT_ABSENT_NOTE%%"
+
+  private fun String.withMockbukkitNote(paperVersion: String): String =
+      replace(
+          MOCKBUKKIT_NOTE_PLACEHOLDER,
+          mockbukkitAbsentNote(paperVersion, indent = "// ").joinToString("\n"),
+      )
+
+  /** Kotlin counterpart of [testPluginJava]; same MockBukkit-present / absent split. */
+  fun testPluginKt(
+      packageName: String,
+      className: String,
+      paperVersion: String,
+      mockbukkit: MockBukkitDependency?,
+  ): String {
+    if (mockbukkit == null) {
+      return testPluginWithoutMockBukkitKt(packageName, className, paperVersion)
+    }
+    return """
         package $packageName
 
+        import kotlin.test.assertNotNull
         import org.junit.jupiter.api.AfterEach
         import org.junit.jupiter.api.BeforeEach
         import org.junit.jupiter.api.Test
         import org.mockbukkit.mockbukkit.MockBukkit
         import org.mockbukkit.mockbukkit.ServerMock
-        import kotlin.test.assertNotNull
 
         class ${className}Test {
-            private lateinit var server: ServerMock
-            private lateinit var plugin: $className
+          private lateinit var server: ServerMock
+          private lateinit var plugin: $className
 
-            @BeforeEach
-            fun setUp() {
-                server = MockBukkit.mock()
-                plugin = MockBukkit.load(${className}::class.java)
-            }
+          @BeforeEach
+          fun setUp() {
+            server = MockBukkit.mock()
+            plugin = MockBukkit.load(${className}::class.java)
+          }
 
-            @AfterEach
-            fun tearDown() {
-                MockBukkit.unmock()
-            }
+          @AfterEach
+          fun tearDown() {
+            MockBukkit.unmock()
+          }
 
-            @Test
-            fun pluginLoads() {
-                assertNotNull(plugin)
-            }
+          @Test
+          fun pluginLoads() {
+            assertNotNull(plugin)
+          }
         }
     """
-          .trimIndent() + "\n"
+        .trimIndent() + "\n"
+  }
+
+  private fun testPluginWithoutMockBukkitKt(
+      packageName: String,
+      className: String,
+      paperVersion: String,
+  ): String =
+      """
+        package $packageName
+
+        import kotlin.test.assertTrue
+        import org.bukkit.plugin.java.JavaPlugin
+        import org.junit.jupiter.api.Test
+
+        $MOCKBUKKIT_NOTE_PLACEHOLDER
+        class ${className}Test {
+          @Test
+          fun pluginIsAJavaPlugin() {
+            assertTrue(JavaPlugin::class.java.isAssignableFrom(${className}::class.java))
+          }
+        }
+    """
+          .trimIndent()
+          .withMockbukkitNote(paperVersion) + "\n"
 
   fun paperplaneYml(paperVersion: String, devMode: String, jbr: String) =
       """

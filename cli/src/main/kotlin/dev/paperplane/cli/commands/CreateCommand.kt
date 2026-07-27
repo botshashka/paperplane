@@ -28,6 +28,11 @@ open class CreateCommand(
      * version list.
      */
     private val newResolver: () -> PaperVersionResolver = { PaperVersionResolver() },
+    /**
+     * Asks Maven Central whether a MockBukkit release exists for the chosen Paper. Injectable so
+     * tests scaffold without reaching the network.
+     */
+    private val newMockBukkitCatalog: () -> MockBukkitCatalog = { MockBukkitCatalog() },
     /** The local JVM's feature release, or null when it cannot be read. Injected for tests. */
     private val hostJavaMajor: () -> Int? = { JavaRuntimeUtil.majorVersion("java") },
 ) : CliktCommand(name = "create") {
@@ -64,12 +69,10 @@ open class CreateCommand(
       val devMode: DevMode,
       val jbr: String,
       /**
-       * Paper's own Java floor for [paperVersion], and whether it is a released build. Both come
-       * from Fill when reachable so the scaffold tracks Paper rather than a hardcoded table; see
-       * [ProjectTemplates.buildGradle] for what each one changes.
+       * Paper's own Java floor for [paperVersion], from Fill when reachable so the scaffold tracks
+       * Paper rather than a hardcoded table; see [ProjectTemplates.buildGradle].
        */
       val minimumJava: Int = Versions.minimumJava(paperVersion),
-      val stable: Boolean = true,
       /** Whether to add the foojay resolver so Gradle can fetch [minimumJava] itself. */
       val toolchainDownload: Boolean = false,
   )
@@ -254,7 +257,6 @@ open class CreateCommand(
             devMode = devMode,
             jbr = jbr,
             minimumJava = chosen.minimumJava,
-            stable = chosen.stable,
             toolchainDownload = toolchainDownload,
         )
     )
@@ -409,13 +411,18 @@ open class CreateCommand(
     // writeTemplate creates parent directories for each file, so only the standalone .paperplane
     // directory (which has no files written into it here) needs an explicit mkdirs.
     File(c.projectDir, ".paperplane").mkdirs()
-    writeBuildFiles(c)
-    writeSourceFiles(c)
+    // One lookup, shared by the build file and the test source. They have to agree: a coordinate
+    // with no test that uses it is merely untidy, but a test that imports MockBukkit with no
+    // coordinate behind it fails to compile. Resolved here rather than at prompt time so the
+    // network call sits behind the scaffold spinner.
+    val mockbukkit = newMockBukkitCatalog().resolve(c.paperVersion)
+    writeBuildFiles(c, mockbukkit)
+    writeSourceFiles(c, mockbukkit)
     writeConfigFiles(c)
     return runGradleWrapper(c.projectDir)
   }
 
-  private fun writeBuildFiles(c: ProjectConfig) {
+  private fun writeBuildFiles(c: ProjectConfig, mockbukkit: MockBukkitDependency?) {
     ProjectTemplates.writeTemplate(
         c.projectDir,
         "build.gradle.kts",
@@ -426,7 +433,7 @@ open class CreateCommand(
             paperVersion = c.paperVersion,
             isKotlin = c.useKotlin,
             javaRelease = c.minimumJava,
-            stable = c.stable,
+            mockbukkit = mockbukkit,
         ),
     )
     ProjectTemplates.writeTemplate(
@@ -436,7 +443,7 @@ open class CreateCommand(
     )
   }
 
-  private fun writeSourceFiles(c: ProjectConfig) {
+  private fun writeSourceFiles(c: ProjectConfig, mockbukkit: MockBukkitDependency?) {
     val packagePath = c.packageName.replace(".", "/")
     val srcMain = if (c.useKotlin) "src/main/kotlin/$packagePath" else "src/main/java/$packagePath"
     val srcTest = if (c.useKotlin) "src/test/kotlin/$packagePath" else "src/test/java/$packagePath"
@@ -449,7 +456,7 @@ open class CreateCommand(
       ProjectTemplates.writeTemplate(
           c.projectDir,
           "$srcTest/${c.className}Test.kt",
-          ProjectTemplates.testPluginKt(c.packageName, c.className),
+          ProjectTemplates.testPluginKt(c.packageName, c.className, c.paperVersion, mockbukkit),
       )
     } else {
       ProjectTemplates.writeTemplate(
@@ -460,7 +467,7 @@ open class CreateCommand(
       ProjectTemplates.writeTemplate(
           c.projectDir,
           "$srcTest/${c.className}Test.java",
-          ProjectTemplates.testPluginJava(c.packageName, c.className),
+          ProjectTemplates.testPluginJava(c.packageName, c.className, c.paperVersion, mockbukkit),
       )
     }
   }
