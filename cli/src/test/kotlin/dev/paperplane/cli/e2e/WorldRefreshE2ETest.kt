@@ -55,7 +55,7 @@ class WorldRefreshE2ETest {
      * Note this needs a JDK 25+ on PATH — Paper's 26.x line refuses to start below Java 25.
      */
     private val PAPER_VERSION: String
-      get() = System.getenv("PPL_E2E_PAPER_VERSION")?.takeIf { it.isNotBlank() } ?: "26.1.2"
+      get() = System.getenv("PPL_E2E_PAPER_VERSION")?.takeIf { it.isNotBlank() } ?: "26.2"
 
     /**
      * The JVM that hosts the Paper server, which is NOT this test's own JVM: Gradle runs the suite

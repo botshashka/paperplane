@@ -11,7 +11,7 @@ on:
 # gate merges, so the Paper under them changes when someone bumps this line, not when PaperMC
 # publishes. The smoke-latest canary below is what tracks the newest release.
 env:
-  PINNED_PAPER_VERSION: "26.1.2"
+  PINNED_PAPER_VERSION: "26.2"
   # The pre-26 Paper line the companion must keep working on from the same jar. Pinned beside the
   # current line for the same reason: the world-primitive job gates on both, and which builds it
   # gates on changes when someone bumps these lines, not when PaperMC publishes.

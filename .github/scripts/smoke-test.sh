@@ -9,10 +9,12 @@
 # Run locally with:
 #   .github/scripts/smoke-test.sh
 #
-# SMOKE_PAPER_VERSION pins the Paper version to scaffold against (default 26.1.2 — the newest
-# stable Paper; keep it in step with WorldRefreshE2ETest's PPL_E2E_PAPER_VERSION default). Set it
-# to "latest" to omit the pin and let the CLI resolve the newest stable Paper — the CI drift canary
-# for the ReflectionProbe/CPCL integration.
+# SMOKE_PAPER_VERSION pins the Paper version to scaffold against (default 26.2 — ci.yml's
+# PINNED_PAPER_VERSION; keep it in step with that and with WorldRefreshE2ETest's
+# PPL_E2E_PAPER_VERSION default). Deliberately not phrased as "the newest stable Paper": that is a
+# claim about PaperMC's release feed, so it rots the day they ship, and this default only moves
+# when someone bumps all three. Set it to "latest" to omit the pin and let the CLI resolve the
+# newest stable Paper — the CI drift canary for the ReflectionProbe/CPCL integration.
 #
 # Paper 26.x requires Java 25. `ppl dev` launches the server with whatever `java` is first on PATH,
 # so run this with a JDK 25+ in front or the server exits before the host is ever exercised.
@@ -26,7 +28,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK_DIR="$(mktemp -d)"
 LOG_FILE="$WORK_DIR/dev.log"
 TIMEOUT_SECONDS=120
-PAPER_VERSION="${SMOKE_PAPER_VERSION:-26.1.2}"
+PAPER_VERSION="${SMOKE_PAPER_VERSION:-26.2}"
 
 cleanup() {
   if [[ -n "${DEV_PID:-}" ]] && kill -0 "$DEV_PID" 2>/dev/null; then
