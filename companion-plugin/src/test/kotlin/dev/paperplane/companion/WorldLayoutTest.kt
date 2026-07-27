@@ -52,7 +52,9 @@ class WorldLayoutTest {
 
   @Test
   fun `a relatively-specified container still reads as the same directory`() {
-    val indirect = File(serverRoot, "plugins/..")
+    // A real directory, so canonicalisation has something to resolve `..` against on every
+    // filesystem rather than only where Java normalises it lexically.
+    val indirect = File(serverRoot, "plugins").apply { mkdirs() }.resolve("..")
 
     val layout = WorldLayout.of(File(separateRoot(), "world"), indirect)
 

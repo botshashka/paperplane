@@ -6,6 +6,7 @@ import dev.paperplane.cli.devserver.WorldOp
 import dev.paperplane.cli.devserver.WorldOpStatus
 import dev.paperplane.cli.devserver.WorldRefreshRequest
 import dev.paperplane.cli.devserver.WorldWarmupRequest
+import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -52,8 +53,13 @@ class WorldRefreshReplayTest {
     // Paper 26.x keeps every Bukkit world inside the primary level; the CLI only knows that
     // because the welcome says so, and this is the captured proof that it does.
     val paths = checkNotNull(welcome.worldPaths) { "the real welcome must carry world paths" }
+    // Compared with separators normalised: the fixture's paths were captured on a POSIX server,
+    // and File turns them into backslashes wherever this suite runs. The shape is the assertion,
+    // not the separator the runner happens to use.
     assertTrue(
-        paths.worldRoot.path.endsWith("world/dimensions/minecraft"),
+        paths.worldRoot.path
+            .replace(File.separatorChar, '/')
+            .endsWith("world/dimensions/minecraft"),
         "26.x world root: ${paths.worldRoot}",
     )
     assertEquals(paths.directoryOf("overworld"), paths.primaryWorldDir)
