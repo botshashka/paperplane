@@ -23,11 +23,19 @@ PaperPlane (`ppl`) is a CLI dev tool for Minecraft Paper plugin development. It 
 ./gradlew :cli:test                   # CLI tests only
 ./gradlew :cli:test --tests "dev.paperplane.cli.server.PaperServerManagerTest"  # single test class
 
+# Verify before pushing — this is what CI runs
+./gradlew build                       # tests + ktfmt + detekt
+./gradlew ktfmtFormat                 # fix formatting violations in place
+
 # Build individual modules
 ./gradlew :companion-plugin:shadowJar
 ./gradlew :velocity-plugin:shadowJar
 ./gradlew :gradle-plugin:jar
 ```
+
+`check` gates on **ktfmt** (`ktfmtCheckMain`/`Test`/`Scripts`) and **detekt** as well as the tests, so `./gradlew test` passing proves nothing about CI. Run `./gradlew build`. There is no spotless here — the scaffolded projects use it, this repo does not.
+
+Detekt's rules bind: `ReturnCount` caps a function at 4 returns. Restructure rather than raising the threshold.
 
 ## Architecture
 
