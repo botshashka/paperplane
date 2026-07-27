@@ -13,8 +13,13 @@ import java.io.File
  * Test fake [PaperServerManager] that records every invocation and never spawns a real Paper
  * process (or dials a real companion socket). The fake's [start] synchronously emits the configured
  * [simulatedLogs] via [ui]`.serverLog(...)` so dev-server tests can verify how log lines interleave
- * above the pinned footer. [waitForReady] returns [readyResult]; [isRunning] returns
- * [runningResult]. Load requests are captured in [sentLoadRequests].
+ * above the pinned footer. [awaitReady] returns [readyResult]; [isRunning] returns [runningResult].
+ * Load requests are captured in [sentLoadRequests].
+ *
+ * [readyResult] is a [PaperServerManager.ReadinessOutcome] and not a Boolean on purpose: the modes
+ * render the outcome's `description` as the cause under "Server failed to start", so a fake that
+ * could only say "not ready" would make the thing under test untestable. Script the specific
+ * outcome and the render tests can assert the user is told which failure this was.
  *
  * Override the public state by reassigning the fields between phases of a multi-step test.
  */
@@ -22,7 +27,8 @@ class FakePaperServerManager(
     serverDir: File,
     downloader: PaperDownloader,
     private val ui: TerminalUI,
-    var readyResult: Boolean = true,
+    var readyResult: PaperServerManager.ReadinessOutcome =
+        PaperServerManager.ReadinessOutcome.Ready,
     var runningResult: Boolean = true,
     var simulatedLogs: List<String> = emptyList(),
     var exitedUnexpectedly: Boolean = false,
@@ -33,6 +39,14 @@ class FakePaperServerManager(
 
   /** Every [LoadRequest] handed to [sendLoadRequest], in order. */
   val sentLoadRequests: MutableList<LoadRequest> = mutableListOf()
+
+  /**
+   * Every status broadcast handed to [CompanionIpc.sendStatus], in order, with its message intact.
+   * [calls] records only the state, which is enough for "did it report an error" but not for the
+   * error-broadcast text — that reaches players in chat during a blue-green swap, so it is a
+   * user-facing string in its own right.
+   */
+  val sentStatuses: MutableList<Pair<String, String?>> = mutableListOf()
 
   /**
    * Every [LaunchSpec] handed to [start], in order. Tests assert that all entries are the same
@@ -69,8 +83,15 @@ class FakePaperServerManager(
     calls += "copyCompanion(depend=${depend.size},softdepend=${softdepend.size})"
   }
 
+  /**
+   * When set, [start] throws it instead of "launching". Models the best-effort I/O around a launch
+   * (state sync, jar copy, process spawn) blowing up — the branch blue-green's pre-warm catches.
+   */
+  var startThrows: Exception? = null
+
   override fun start(paperJar: File, launch: LaunchSpec) {
     calls += "start(${paperJar.name})"
+    startThrows?.let { throw it }
     launchSpecs += launch
     // Stream the simulated server output through ui.serverLog so tests can verify the log lines
     // interleave correctly above the pinned footer (the most fragile rendering path).
@@ -91,8 +112,8 @@ class FakePaperServerManager(
     return exitedUnexpectedly
   }
 
-  override fun waitForReady(): Boolean {
-    calls += "waitForReady"
+  override fun awaitReady(timeoutMs: Long): PaperServerManager.ReadinessOutcome {
+    calls += "awaitReady"
     return readyResult
   }
 
@@ -142,6 +163,7 @@ class FakePaperServerManager(
       object : CompanionIpc({ null }, { false }) {
         override fun sendStatus(state: String, duration: String?, message: String?) {
           calls += "sendCompanionStatus($state)"
+          sentStatuses += state to message
         }
 
         override fun sendLoadRequest(request: LoadRequest): Boolean {

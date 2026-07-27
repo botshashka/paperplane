@@ -383,6 +383,47 @@ class TerminalUITest {
     assertTrue(t.writes.any { it.contains("[INFO] tick") })
   }
 
+  // ── asyncWarning ───────────────────────────────────────────────────
+  // Same text as `warning`, different destination: background threads (blue-green's pre-warm) have
+  // no say in which block is open, and a transient footer is discarded by the next phase.
+
+  @Test
+  fun `asyncWarning formats identically to warning`() {
+    val (ui, t) = newUi()
+    ui.asyncWarning("Standby pre-warm failed")
+    ui.warning("Standby pre-warm failed")
+    assertEquals(
+        t.writes.filter { it.contains("Standby pre-warm failed") }.distinct().size,
+        1,
+        "both must render the same line; got ${t.writes}",
+    )
+  }
+
+  @Test
+  fun `asyncWarning commits to scrollback while warning belongs to the block`() {
+    val (ui, t) = newUi()
+    ui.phase {
+      asyncWarning("from the pre-warm thread")
+      warning("from the phase body")
+      status("Watching...") // forces another redraw of the block's own lines
+      PhaseEnd.None
+    }
+
+    // Written once, permanently — nothing later can redraw or discard it. That is the property the
+    // pre-warm thread needs: it doesn't know, and can't control, which block is open when it fires.
+    assertEquals(
+        1,
+        t.writes.count { it.contains("from the pre-warm thread") },
+        "an asyncWarning must be scroll-committed once, got: ${t.writes}",
+    )
+    // The contrast that makes the distinction load-bearing: block lines are re-emitted on every
+    // redraw, and a block that gets discarded takes them with it.
+    assertTrue(
+        t.writes.count { it.contains("from the phase body") } > 1,
+        "precondition: a plain warning lives in the block and is redrawn, got: ${t.writes}",
+    )
+  }
+
   // ── spin ───────────────────────────────────────────────────────────
 
   @Test

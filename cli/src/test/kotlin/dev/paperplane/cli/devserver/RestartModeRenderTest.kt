@@ -1,6 +1,7 @@
 package dev.paperplane.cli.devserver
 
 import dev.paperplane.cli.gradle.MetadataResult
+import dev.paperplane.cli.server.PaperServerManager
 import dev.paperplane.cli.testing.DevSessionFixture
 import dev.paperplane.cli.testing.FakePaperServerManager
 import dev.paperplane.cli.ui.assertEmittedInOrder
@@ -159,14 +160,17 @@ class RestartModeRenderTest {
   // ── runStartup server-failed-to-start ──────────────────────────────
 
   @Test
-  fun `server failed to start emits the failure line and bails`() {
+  fun `server failed to start names the companion's own reason and bails`() {
     val fixture = DevSessionFixture(tempDir).withMetadata()
     val server =
         FakePaperServerManager(
             fixture.ppDir,
             fixture.downloader,
             fixture.ui,
-            readyResult = false, // waitForReady returns false → "Server failed to start"
+            readyResult =
+                PaperServerManager.ReadinessOutcome.CompanionFailed(
+                    "Unsupported Paper version (Paper 1.18)"
+                ),
         )
     val mode = TestableRestartMode(fixture.session, server)
 
@@ -174,7 +178,59 @@ class RestartModeRenderTest {
 
     assertEquals(DevSession.StartupOutcome.Aborted, outcome)
     assertTrue(fixture.terminal.writes.any { it.contains("Server failed to start") })
+    // The whole point: the companion's sentence is the one thing the user can act on, and the flag
+    // file it came from is already deleted.
+    assertTrue(
+        fixture.terminal.writes.any { it.contains("Unsupported Paper version (Paper 1.18)") },
+        "the cause must be rendered under the failure line, got: ${fixture.terminal.writes}",
+    )
+    // Exactly once — the manager no longer prints it on the way past. Counted over DISTINCT lines:
+    // a pinned block is redrawn in full on every emit, so the same line legitimately appears in
+    // several writes. Rendering it twice would instead produce two different lines carrying the
+    // message — the manager's bare `✗ <message>` plus the caller's cause line.
+    assertEquals(
+        1,
+        fixture.terminal.writes.distinct().count {
+          it.contains("Unsupported Paper version (Paper 1.18)")
+        },
+        "the companion's message must be rendered once, got: ${fixture.terminal.writes}",
+    )
+    // The companion broadcast carries the cause too. Nobody is connected to a server that never
+    // started, but this is the same call the blue-green swap makes to a server full of players.
+    val broadcast = server.sentStatuses.last { it.first == "error" }.second
+    assertTrue(
+        broadcast?.contains("Unsupported Paper version (Paper 1.18)") == true,
+        "the error broadcast must carry the cause, got: $broadcast",
+    )
     assertFalse(fixture.terminal.writes.any { it.contains("Watching for changes") })
+  }
+
+  @Test
+  fun `the cause line is indented under the headline text, not under the cross`() {
+    // Caught in a real `ppl dev` run, invisible to a `contains` assertion: the ✗ line puts its
+    // message at column 5 and a bare status starts at column 2, so an unindented cause hangs to the
+    // LEFT of the line it explains and reads as an unrelated remark.
+    val fixture = DevSessionFixture(tempDir).withMetadata()
+    val server =
+        FakePaperServerManager(
+            fixture.ppDir,
+            fixture.downloader,
+            fixture.ui,
+            readyResult = PaperServerManager.ReadinessOutcome.ReadyTimedOut,
+        )
+    TestableRestartMode(fixture.session, server).runStartup()
+
+    val headline = fixture.terminal.writes.last { it.contains("Server failed to start") }
+    val cause =
+        fixture.terminal.writes.last {
+          it.contains(PaperServerManager.ReadinessOutcome.ReadyTimedOut.description)
+        }
+    assertEquals(
+        headline.indexOf("Server failed to start"),
+        cause.indexOf(PaperServerManager.ReadinessOutcome.ReadyTimedOut.description),
+        "the cause must start in the same column as the headline text\n" +
+            "headline: [$headline]\n   cause: [$cause]",
+    )
   }
 
   // ── native deploy: jar into plugins/, no LoadRequest ───────────────
@@ -287,14 +343,16 @@ class RestartModeRenderTest {
   // ── rebuild server-failed-to-start ─────────────────────────────────
 
   @Test
-  fun `rebuild server failure emits Server failed to start and returns Waiting`() {
+  fun `rebuild server failure emits Server failed to start with its cause and returns Waiting`() {
     val fixture = DevSessionFixture(tempDir).withMetadata()
     val server =
         FakePaperServerManager(
             fixture.ppDir,
             fixture.downloader,
             fixture.ui,
-            readyResult = false,
+            // A different outcome from the startup test above, so the two are known to render
+            // distinguishably rather than sharing one generic line.
+            readyResult = PaperServerManager.ReadinessOutcome.ReadyTimedOut,
         )
     val mode = TestableRestartMode(fixture.session, server)
 
@@ -310,6 +368,12 @@ class RestartModeRenderTest {
 
     assertEquals(dev.paperplane.cli.ui.TerminalUI.PhaseEnd.Waiting, result)
     assertTrue(fixture.terminal.writes.any { it.contains("Server failed to start") })
+    assertTrue(
+        fixture.terminal.writes.any {
+          it.contains(PaperServerManager.ReadinessOutcome.ReadyTimedOut.description)
+        },
+        "a rebuild that times out must say so, got: ${fixture.terminal.writes}",
+    )
     assertTrue(fixture.terminal.writes.any { it.contains("Build succeeded") })
   }
 

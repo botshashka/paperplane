@@ -652,8 +652,8 @@ internal class DevSession(
 
   /**
    * Starts a Paper server and emits the standard cleanupStale → configure → deploy plugin/companion
-   * → start → waitForReady → success/error ribbon. Used by initial startup in all three modes and
-   * by the fix-recovery callback. Returns a [ServerStartResult]: [ServerStartResult.Running] on
+   * → start → awaitReady → success/error ribbon. Used by initial startup in all three modes and by
+   * the fix-recovery callback. Returns a [ServerStartResult]: [ServerStartResult.Running] on
    * success, [ServerStartResult.LoadFailed] when the host rejects the plugin load (recoverable via
    * fix recovery), or [ServerStartResult.Aborted] when the server never came up.
    *
@@ -710,13 +710,13 @@ internal class DevSession(
     // start() clears the previous run's handshake file and companion-error flag itself, so a
     // crashed session's leftovers can't be consumed as fresh.
     serverManager.start(paperJar, launchSpec)
-    val ready = ui.spin(spinLabel) { serverManager.waitForReady() }
+    val readiness = ui.spin(spinLabel) { serverManager.awaitReady() }
     val serverDuration = formatDuration(System.currentTimeMillis() - serverStart)
-    if (!ready) {
-      ui.error("Server failed to start", serverDuration)
+    if (readiness !== PaperServerManager.ReadinessOutcome.Ready) {
+      ui.readinessFailed("Server failed to start", serverDuration, readiness)
       serverManager.ipc.sendStatus(
           CompanionWire.STATE_ERROR,
-          message = "Server failed to start",
+          message = readiness.asBroadcast("Server failed to start"),
       )
       return ServerStartResult.Aborted
     }

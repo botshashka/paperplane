@@ -1,6 +1,7 @@
 package dev.paperplane.cli.devserver
 
 import dev.paperplane.cli.gradle.MetadataResult
+import dev.paperplane.cli.server.PaperServerManager
 import dev.paperplane.cli.testing.DevSessionFixture
 import dev.paperplane.cli.testing.FakePaperServerManager
 import dev.paperplane.cli.ui.TerminalUI.PhaseEnd
@@ -126,14 +127,16 @@ class HotReloadModeRenderTest {
   // ── Server failed to start ─────────────────────────────────────────
 
   @Test
-  fun `server failed to start emits the failure line and bails`() {
+  fun `server failed to start emits the failure line with its cause and bails`() {
     val fixture = DevSessionFixture(tempDir).withMetadata()
     val server =
         FakePaperServerManager(
             fixture.ppDir,
             fixture.downloader,
             fixture.ui,
-            readyResult = false,
+            // Hot-reload's most likely readiness failure: a companion that never enabled, so no
+            // socket and no bootstrap error to explain it.
+            readyResult = PaperServerManager.ReadinessOutcome.DialTimedOut,
         )
     val mode = TestableHotReloadMode(fixture.session, server)
 
@@ -141,6 +144,12 @@ class HotReloadModeRenderTest {
 
     assertEquals(DevSession.StartupOutcome.Aborted, outcome)
     assertTrue(fixture.terminal.writes.any { it.contains("Server failed to start") })
+    assertTrue(
+        fixture.terminal.writes.any {
+          it.contains(PaperServerManager.ReadinessOutcome.DialTimedOut.description)
+        },
+        "the failure line must name which readiness stage failed, got: ${fixture.terminal.writes}",
+    )
     assertFalse(fixture.terminal.writes.any { it.contains("Watching for changes") })
   }
 
@@ -455,7 +464,12 @@ class HotReloadModeRenderTest {
     // comes ready, so startServerAndReport yields Aborted.
     fixture.loadWaitResult = LoadWaitResult.Ok(restartReport())
     val server =
-        FakePaperServerManager(fixture.ppDir, fixture.downloader, fixture.ui, readyResult = false)
+        FakePaperServerManager(
+            fixture.ppDir,
+            fixture.downloader,
+            fixture.ui,
+            readyResult = PaperServerManager.ReadinessOutcome.DiedWhileDialing,
+        )
     val mode = TestableHotReloadMode(fixture.session, server)
     seedRunningState(mode, fixture)
 

@@ -30,7 +30,7 @@ open class PaperServerManager(
     /**
      * The flag the companion writes when it fails to enable — the one companion→CLI signal that
      * stays on disk, because a companion that failed to construct its socket endpoint has no
-     * connection to report over. Polled by [waitForReady]'s dial loop; cleared before each start.
+     * connection to report over. Polled by [awaitReady]'s dial loop; cleared before each start.
      */
     internal fun companionErrorFlag(serverDir: File): File =
         File(serverDir, ".paperplane/companion-error")
@@ -435,7 +435,7 @@ open class PaperServerManager(
     /** The companion reported the server finished startup. */
     object Ready : ReadinessOutcome("the server reported ready")
 
-    /** [waitForReady] was called before [start]; there is no process to wait on. */
+    /** [awaitReady] was called before [start]; there is no process to wait on. */
     object NotStarted : ReadinessOutcome("no server process has been started")
 
     /** The companion published a bootstrap failure instead of a socket. */
@@ -475,9 +475,10 @@ open class PaperServerManager(
    * streamed event proves the server finished startup. A companion bootstrap failure (the
    * `companion-error` file) is surfaced and aborts immediately rather than waiting out the timeout.
    *
-   * Returns which of the [ReadinessOutcome] states the wait ended in. [waitForReady] is the same
-   * wait reduced to a Boolean, for callers that only branch on success. [timeoutMs] bounds both
-   * stages together, as the production timeout always has.
+   * Returns which of the [ReadinessOutcome] states the wait ended in, and renders nothing itself —
+   * the caller owns how a readiness failure looks, so the cause is printed once, under whichever
+   * headline that call site uses ("Server failed to start", "Standby server failed to start", ...).
+   * [timeoutMs] bounds both stages together, as the production timeout always has.
    */
   open fun awaitReady(timeoutMs: Long = SERVER_READY_TIMEOUT_MS): ReadinessOutcome {
     val proc = process ?: return ReadinessOutcome.NotStarted
@@ -504,24 +505,23 @@ open class PaperServerManager(
   }
 
   /**
-   * Maps a dial that never connected to its outcome, surfacing a companion bootstrap failure to the
-   * user on the way past — it is the one failure here the user can act on directly. Null when the
-   * dial connected and the readiness wait should proceed.
+   * Maps a dial that never connected to its outcome. Null when the dial connected and the readiness
+   * wait should proceed.
+   *
+   * The companion's own message is carried out in [ReadinessOutcome.CompanionFailed] rather than
+   * printed here: the flag file is deleted by the read, so this is the only copy, and printing it
+   * here as well would render it twice once the caller prints the outcome's description.
    */
   private fun dialFailure(outcome: CompanionClient.ConnectOutcome): ReadinessOutcome? =
       when (outcome) {
-        is CompanionClient.ConnectOutcome.CompanionFailed -> {
-          val message = outcome.message.ifEmpty { "PaperPlane companion failed to start." }
-          ui.error(message)
-          ReadinessOutcome.CompanionFailed(message)
-        }
+        is CompanionClient.ConnectOutcome.CompanionFailed ->
+            ReadinessOutcome.CompanionFailed(
+                outcome.message.ifEmpty { "PaperPlane companion failed to start." }
+            )
         CompanionClient.ConnectOutcome.Died -> ReadinessOutcome.DiedWhileDialing
         CompanionClient.ConnectOutcome.TimedOut -> ReadinessOutcome.DialTimedOut
         CompanionClient.ConnectOutcome.Connected -> null
       }
-
-  /** [awaitReady] reduced to "did the server come up". See [ReadinessOutcome] for the detail. */
-  open fun waitForReady(): Boolean = awaitReady() === ReadinessOutcome.Ready
 
   /**
    * Reads-and-clears the companion's bootstrap failure message, or null when none exists.

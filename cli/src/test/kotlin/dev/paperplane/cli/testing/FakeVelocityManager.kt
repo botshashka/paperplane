@@ -13,7 +13,7 @@ import java.io.File
 class FakeVelocityManager(
     proxyDir: File,
     private val ui: TerminalUI,
-    var readyResult: Boolean = true,
+    var readyResult: VelocityManager.ProxyReadiness = VelocityManager.ProxyReadiness.Ready,
     var runningResult: Boolean = true,
     var simulatedLogs: List<String> = emptyList(),
 ) : VelocityManager(proxyDir, ui) {
@@ -39,8 +39,8 @@ class FakeVelocityManager(
     return runningResult
   }
 
-  override fun waitForReady(port: Int): Boolean {
-    calls += "waitForReady"
+  override fun awaitReady(port: Int, timeoutMs: Long): VelocityManager.ProxyReadiness {
+    calls += "awaitReady"
     return readyResult
   }
 

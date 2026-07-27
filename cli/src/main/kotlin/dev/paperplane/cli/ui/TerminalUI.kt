@@ -188,6 +188,19 @@ class TerminalUI(terminal: Terminal) {
     emit("  ${yellow("⚠")}  $message")
   }
 
+  /**
+   * A [warning] raised by a background thread, routed through the [serverLog] path so it lands in
+   * permanent scrollback rather than in whichever block happens to be open.
+   *
+   * [warning] appends to the current block, and a thread that isn't driving the phase loop has no
+   * say in what that is — during the idle "Watching for changes..." footer it is a TRANSIENT block,
+   * so the next phase would erase the warning before the user could act on it. Same lock, same
+   * formatting; only the destination differs.
+   */
+  fun asyncWarning(message: String) {
+    serverLog("  ${yellow("⚠")}  $message")
+  }
+
   fun status(message: String) {
     emit("  ${dim(message)}")
   }
