@@ -109,8 +109,8 @@ object Versions {
 
   /**
    * The verified offline pin for [mcVersion]'s MockBukkit artifact, or null when we have never
-   * confirmed one — see [MOCKBUKKIT_OFFLINE_PINS] for why "null" is the right answer rather
-   * than a best guess.
+   * confirmed one — see [MOCKBUKKIT_OFFLINE_PINS] for why "null" is the right answer rather than a
+   * best guess.
    */
   fun mockbukkitOfflinePin(mcVersion: String): String? =
       MOCKBUKKIT_OFFLINE_PINS[mockbukkitArtifact(mcVersion)]

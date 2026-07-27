@@ -170,9 +170,10 @@ class MockBukkitCatalogTest {
   @Test
   fun `metadata with an empty release yields nothing`() {
     assertNull(
-        catalog().parseLatestRelease(
-            "<metadata><versioning><release>  </release></versioning></metadata>"
-        )
+        catalog()
+            .parseLatestRelease(
+                "<metadata><versioning><release>  </release></versioning></metadata>"
+            )
     )
   }
 

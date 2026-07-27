@@ -47,8 +47,8 @@ internal object ProjectTemplates {
    * from Fill when reachable. Scaffolding the wrong toolchain produces a project that compiles and
    * then dies at server start with an `UnsupportedClassVersionError`.
    *
-   * [mockbukkit] is the MockBukkit release [MockBukkitCatalog] confirmed exists, or null when
-   * there is none for this Paper; see [buildDependenciesBlock]. The same value must reach
+   * [mockbukkit] is the MockBukkit release [MockBukkitCatalog] confirmed exists, or null when there
+   * is none for this Paper; see [buildDependenciesBlock]. The same value must reach
    * [testPluginJava] / [testPluginKt] — they are one decision.
    */
   fun buildGradle(
