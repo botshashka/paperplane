@@ -117,6 +117,10 @@ jobs:
       # Gradle's console output names the failing assertion's line but not its message, and this job
       # is continue-on-error — so without the report a failure here is both non-blocking and
       # undiagnosable, which is how it stayed invisible before.
+      #
+      # `cli/build/e2e/` is the run's own record: how far it got (`trail.log`), Paper's account of
+      # itself (`logs/latest.log`), the recorded console, and the protocol log. The server directory
+      # it came from is a temp dir that no longer exists by the time this step runs.
       - name: Upload the test report
         if: always()
         uses: actions/upload-artifact@v4

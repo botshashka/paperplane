@@ -306,20 +306,46 @@ internal class CompanionClient(
   fun sendWorldWarmup(request: WorldWarmupRequest): Boolean =
       send(CompanionWire.encodeWorldWarmup(request))
 
+  /** Why an [awaitReady] wait ended. [awaitServerReady] flattens this to a Boolean. */
+  sealed interface ReadyOutcome {
+    /** The companion streamed `ready`, or its welcome snapshot already said startup finished. */
+    object Ready : ReadyOutcome
+
+    /** The server process exited before readiness. */
+    object Died : ReadyOutcome
+
+    /** The connection dropped — the crash signal — while the process was still running. */
+    object Disconnected : ReadyOutcome
+
+    /** The deadline passed with the connection up and the process alive. */
+    object TimedOut : ReadyOutcome
+  }
+
   /**
-   * Waits for the explicit server-readiness event. Readiness already streamed (or snapshotted in
-   * the welcome) resolves immediately; the readiness check runs before the liveness checks so a
-   * ready-then-crashed server still reports the readiness that genuinely happened.
+   * Waits for the explicit server-readiness event, reporting WHY the wait ended. Readiness already
+   * streamed (or snapshotted in the welcome) resolves immediately; the readiness check runs before
+   * the liveness checks so a ready-then-crashed server still reports the readiness that genuinely
+   * happened.
+   *
+   * Death is checked before disconnection, not the reverse: a dead process also drops its socket,
+   * so answering [ReadyOutcome.Disconnected] there would name the symptom and lose the cause. A
+   * reported [ReadyOutcome.Disconnected] therefore means what it says — the socket went away while
+   * the process is still running.
    */
-  fun awaitServerReady(timeoutMs: Long, isAlive: () -> Boolean): Boolean {
+  fun awaitReady(timeoutMs: Long, isAlive: () -> Boolean): ReadyOutcome {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
-      if (serverReady) return true
-      if (!connected || !isAlive()) return false
-      if (System.currentTimeMillis() >= deadline) return false
+      if (serverReady) return ReadyOutcome.Ready
+      if (!isAlive()) return ReadyOutcome.Died
+      if (!connected) return ReadyOutcome.Disconnected
+      if (System.currentTimeMillis() >= deadline) return ReadyOutcome.TimedOut
       Thread.sleep(AWAIT_POLL_INTERVAL_MS)
     }
   }
+
+  /** [awaitReady] flattened to the boolean the readiness contract is written in. */
+  fun awaitServerReady(timeoutMs: Long, isAlive: () -> Boolean): Boolean =
+      awaitReady(timeoutMs, isAlive) == ReadyOutcome.Ready
 
   /**
    * Drops any stale `saveComplete` still queued from an earlier save. Called before requesting a

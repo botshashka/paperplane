@@ -166,7 +166,12 @@ class CompanionClientTest {
       CompanionClient(serverDir).use { client ->
         connectOrFail(client)
         assertFalse(client.serverReady)
-        assertFalse(client.awaitServerReady(200, alive), "no event → not ready, however connected")
+        assertEquals(
+            CompanionClient.ReadyOutcome.TimedOut,
+            client.awaitReady(200, alive),
+            "no event → not ready, however connected",
+        )
+        assertFalse(client.awaitServerReady(200, alive))
       }
     }
   }
@@ -184,7 +189,8 @@ class CompanionClientTest {
             }
             .start()
 
-        assertTrue(client.awaitServerReady(5_000, alive))
+        assertEquals(CompanionClient.ReadyOutcome.Ready, client.awaitReady(5_000, alive))
+        assertTrue(client.awaitServerReady(5_000, alive), "and flattened to the Boolean contract")
         assertTrue(client.serverReady)
       }
     }
@@ -216,7 +222,11 @@ class CompanionClientTest {
             .start()
 
         val start = System.currentTimeMillis()
-        assertFalse(client.awaitServerReady(10_000, alive))
+        assertEquals(
+            CompanionClient.ReadyOutcome.Disconnected,
+            client.awaitReady(10_000, alive),
+            "the process is alive, so the drop is the finding — not a death",
+        )
         assertTrue(
             System.currentTimeMillis() - start < 5_000,
             "a dropped connection is the crash signal and must short-circuit the wait",
@@ -231,7 +241,32 @@ class CompanionClientTest {
       companion.start()
       CompanionClient(serverDir).use { client ->
         connectOrFail(client)
+        // The socket is still up here, so nothing but the liveness callback can produce this —
+        // and when both go at once (the real case) death still has to win, since it is the cause.
+        assertEquals(CompanionClient.ReadyOutcome.Died, client.awaitReady(10_000) { false })
         assertFalse(client.awaitServerReady(10_000) { false })
+      }
+    }
+  }
+
+  @Test
+  fun `a dead process is reported as Died even once its socket has dropped too`() {
+    FakeCompanionSocket(serverDir).use { companion ->
+      companion.start()
+      CompanionClient(serverDir).use { client ->
+        connectOrFail(client)
+        companion.awaitConnection()
+        companion.dropConnection()
+        // Wait for the reader thread to notice, so both signals are true at once.
+        val deadline = System.currentTimeMillis() + 5_000
+        while (client.isConnected && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertFalse(client.isConnected, "precondition: the drop must have been observed")
+
+        assertEquals(
+            CompanionClient.ReadyOutcome.Died,
+            client.awaitReady(1_000) { false },
+            "reporting the drop here would name the symptom and lose the cause",
+        )
       }
     }
   }
