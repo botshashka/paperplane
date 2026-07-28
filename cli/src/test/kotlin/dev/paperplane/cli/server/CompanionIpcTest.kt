@@ -13,6 +13,7 @@ import dev.paperplane.cli.testing.FakeCompanionSocket
 import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
@@ -51,7 +52,36 @@ class CompanionIpcTest {
     assertEquals(RedefineCapability.NONE, ipc.redefineCapability())
   }
 
+  @Test
+  fun `world paths without a connection are absent - never a guessed layout`() {
+    assertNull(ipc.worldPaths())
+  }
+
   @TempDir lateinit var serverDir: File
+
+  @Test
+  fun `world paths ride in on the welcome and resolve a world's directory`() {
+    FakeCompanionSocket(
+            serverDir,
+            worldPaths = "/srv/w/dimensions/minecraft" to "/srv/w/dimensions/minecraft/overworld",
+        )
+        .use { companion ->
+          companion.start()
+          CompanionClient(serverDir).use { client ->
+            assertEquals(
+                CompanionClient.ConnectOutcome.Connected,
+                client.connect(5_000, isAlive = { true }),
+            )
+            val live = CompanionIpc(client = { client }, serverAlive = { true })
+            val paths = checkNotNull(live.worldPaths()) { "the welcome advertised world paths" }
+            assertEquals(
+                File("/srv/w/dimensions/minecraft/devworld"),
+                paths.directoryOf("devworld"),
+            )
+            assertEquals(File("/srv/w/dimensions/minecraft/overworld"), paths.primaryWorldDir)
+          }
+        }
+  }
 
   @Test
   fun `capability from a client that lost its connection is NONE`() {
@@ -77,6 +107,10 @@ class CompanionIpcTest {
             RedefineCapability.NONE,
             live.redefineCapability(),
             "a stale client's capability must not outlive its connection",
+        )
+        assertNull(
+            live.worldPaths(),
+            "a stale client's world paths must not outlive its connection either",
         )
       }
     }

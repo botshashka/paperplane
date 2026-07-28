@@ -4,6 +4,7 @@ import dev.paperplane.cli.devserver.InstantSwapRequest
 import dev.paperplane.cli.devserver.InstantWaitResult
 import dev.paperplane.cli.devserver.LoadRequest
 import dev.paperplane.cli.devserver.LoadWaitResult
+import dev.paperplane.cli.devserver.ServerWorldPaths
 import dev.paperplane.cli.devserver.WorldRefreshRequest
 import dev.paperplane.cli.devserver.WorldWaitResult
 import dev.paperplane.cli.devserver.WorldWarmupRequest
@@ -66,6 +67,13 @@ internal constructor(
   ): InstantWaitResult =
       client()?.awaitInstantReport(expectedRequestId, timeoutMs, isAlive = serverAlive)
           ?: InstantWaitResult.ServerExited
+
+  /**
+   * Where the connected server keeps world files, from the companion's welcome. Null with no live
+   * connection, and null when the companion couldn't read them — never a guessed layout.
+   */
+  internal open fun worldPaths(): ServerWorldPaths? =
+      client()?.takeIf { it.isConnected }?.worldPaths
 
   /** Sends a [WorldRefreshRequest], best-effort like [sendLoadRequest]. */
   internal open fun sendWorldRefresh(request: WorldRefreshRequest): Boolean =

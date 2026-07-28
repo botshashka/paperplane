@@ -27,6 +27,38 @@ internal data class ServerJar(
 )
 
 /**
+ * A Paper release channel, as reported on a build. This is the only trustworthy stability signal
+ * under Paper's date-based scheme: a version on any channel is spelled exactly like a release —
+ * none carries the `-rc`/`-pre` suffix the 1.x line used — so the version string alone cannot be
+ * trusted. Channels also move (a beta is promoted to stable in place, under the same version
+ * string), which is why this is read per build rather than pinned anywhere.
+ */
+internal enum class ReleaseChannel {
+  STABLE,
+  BETA,
+  ALPHA,
+  UNKNOWN;
+
+  companion object {
+    fun parse(raw: String?): ReleaseChannel =
+        entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: UNKNOWN
+  }
+}
+
+/**
+ * A version's platform requirements, from a Fill v3 `versions/{id}` response. [minimumJava] is the
+ * JVM release the server refuses to start below — Paper's 26.x line moved it from 21 to 25.
+ *
+ * Both fields are nullable because Fill states them independently: null means "not stated", which
+ * callers must not confuse with "stated as false". Reading an absent `support` block as end-of-life
+ * would brand a perfectly current version as dead.
+ */
+internal data class VersionDetail(
+    val supported: Boolean?,
+    val minimumJava: Int?,
+)
+
+/**
  * Thin client for the PaperMC Fill v3 API, shared by [PaperDownloader], [VelocityDownloader], and
  * [PaperVersionResolver]. Centralizes the required User-Agent header, the response-shape parsing,
  * and — crucially — integrity-checked jar downloads, so the three callers keep only their
@@ -42,12 +74,22 @@ internal class FillClient(
 ) {
   private val gson = Gson()
 
-  /** GETs [url] as text with the Fill User-Agent (and optional [timeout]); throws on non-200. */
-  fun fetch(url: String): String {
+  /**
+   * GETs [url] as text with the required User-Agent (and optional [timeout]), preserving the status
+   * code. Use this when the *distinction* between statuses is the answer — a 404 meaning "no such
+   * artifact" versus a 5xx meaning "ask again later". [fetch] is the entry point for the common
+   * case where any non-200 is simply a failure.
+   */
+  fun get(url: String): HttpResponse<String> {
     val builder =
         HttpRequest.newBuilder().uri(URI.create(url)).header("User-Agent", Versions.userAgent())
     if (timeout != null) builder.timeout(timeout)
-    val response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+    return client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+  }
+
+  /** GETs [url] as text with the Fill User-Agent (and optional [timeout]); throws on non-200. */
+  fun fetch(url: String): String {
+    val response = get(url)
     if (response.statusCode() != HttpURLConnection.HTTP_OK) {
       throw IOException("$projectLabel API request failed: HTTP ${response.statusCode()} for $url")
     }
@@ -77,6 +119,43 @@ internal class FillClient(
           (_, list) ->
         list.asJsonArray.map { it.asString }
       }
+
+  /**
+   * Reads the release channel from a Fill v3 `builds/latest` response. Absent or unrecognized
+   * channels degrade to [ReleaseChannel.UNKNOWN] rather than throwing — an unfamiliar channel name
+   * should make a version *ineligible* for "latest stable", not break resolution outright.
+   */
+  fun parseBuildChannel(json: String): ReleaseChannel =
+      ReleaseChannel.parse(
+          gson.fromJson(json, JsonObject::class.java)?.optString("channel"),
+      )
+
+  /**
+   * Parses a Fill v3 `versions/{id}` response into the version's support status and Java floor.
+   * Each field degrades to null on its own, so one missing block never discards the other — a
+   * response that states `java.version.minimum` but omits `support` still yields the Java floor.
+   */
+  fun parseVersionDetail(json: String): VersionDetail {
+    val version = gson.fromJson(json, JsonObject::class.java)?.optObject("version")
+    val status = version?.optObject("support")?.optString("status")
+    val minimumJava = version?.optObject("java")?.optObject("version")?.optInt("minimum")
+    return VersionDetail(
+        supported = status?.equals("SUPPORTED", ignoreCase = true),
+        minimumJava = minimumJava,
+    )
+  }
+
+  // Fill states each field independently, and a JSON `null` is a value, not an absence. Gson's
+  // getAsJsonObject/asString/asInt all throw on the wrong kind, which would turn one unexpected
+  // field into a discarded response — so every read below treats "missing" and "wrong type" alike.
+  private fun JsonObject.optObject(name: String): JsonObject? =
+      get(name)?.takeIf { it.isJsonObject }?.asJsonObject
+
+  private fun JsonObject.optString(name: String): String? =
+      get(name)?.takeIf { it.isJsonPrimitive }?.asString
+
+  private fun JsonObject.optInt(name: String): Int? =
+      get(name)?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
 
   /**
    * Downloads [jar] into [cacheDir] as [finalName], verifying advertised size + SHA-256 before

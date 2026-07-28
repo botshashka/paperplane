@@ -18,80 +18,30 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 /**
- * Visual regression tests for [BlueGreenMode]'s startup phase.
+ * Visual regression tests for [BlueGreenMode]'s startup, deploy, and world-save phases.
  *
  * Drives `runStartup` (and `rebuild` for the deploy/transfer/pre-warm cycle) directly with a
  * [DevSessionFixture]-backed `DevSession` plus fake [FakePaperServerManager] (× 2 — server + swap),
- * [FakeVelocityDownloader], and [FakeVelocityManager].
+ * [FakeVelocityDownloader], and [FakeVelocityManager] — see `BlueGreenTestSetup.kt`.
+ *
+ * The readiness failures (proxy, backend, standby swap, pre-warm) live in
+ * [BlueGreenModeReadinessRenderTest]; one class covering both hit detekt's LargeClass ceiling.
  */
 class BlueGreenModeRenderTest {
 
   @TempDir lateinit var tempDir: File
 
-  /**
-   * Test subclass that stubs the fix-recovery loop so tests don't block on the real file watcher.
-   */
-  private class TestableBlueGreenMode(
-      session: DevSession,
-      servers: Map<Slot, dev.paperplane.cli.server.PaperServerManager>,
-      velocityDownloader: FakeVelocityDownloader,
-      velocityManager: FakeVelocityManager,
-      var fixRecoveryEntered: Boolean = false,
-  ) :
-      BlueGreenMode(
-          session = session,
-          servers = servers,
-          velocityDownloader = velocityDownloader,
-          velocityManager = velocityManager,
-      ) {
-    override fun enterFixRecovery(): DevSession.RunningState? {
-      fixRecoveryEntered = true
-      return null
-    }
-  }
-
   private fun newMode(
-      readyResult: Boolean = true,
       buildResult: Boolean = true,
-      proxyReadyResult: Boolean = true,
       simulatedServerLogs: List<String> = emptyList(),
       simulatedProxyLogs: List<String> = emptyList(),
-  ): Triple<TestableBlueGreenMode, DevSessionFixture, FakeVelocityManager> {
-    val fixture = DevSessionFixture(tempDir).withMetadata()
-    fixture.gradle.nextBuildResult = buildResult
-    val serverA =
-        FakePaperServerManager(
-            File(fixture.ppDir, "server"),
-            fixture.downloader,
-            fixture.ui,
-            readyResult = readyResult,
-            simulatedLogs = simulatedServerLogs,
-        )
-    val serverB =
-        FakePaperServerManager(
-            File(fixture.ppDir, "server-swap"),
-            fixture.downloader,
-            fixture.ui,
-            readyResult = readyResult,
-        )
-    val proxy =
-        FakeVelocityManager(
-            File(fixture.ppDir, "proxy"),
-            fixture.ui,
-            readyResult = proxyReadyResult,
-            simulatedLogs = simulatedProxyLogs,
-        )
-    val downloader = FakeVelocityDownloader(File(fixture.ppDir, "cache"))
-    val mode =
-        TestableBlueGreenMode(
-            session = fixture.session,
-            servers =
-                mapOf(BlueGreenMode.Slot.SERVER to serverA, BlueGreenMode.Slot.SWAP to serverB),
-            velocityDownloader = downloader,
-            velocityManager = proxy,
-        )
-    return Triple(mode, fixture, proxy)
-  }
+  ): BlueGreenSetup =
+      newBlueGreenMode(
+          tempDir,
+          buildResult = buildResult,
+          simulatedServerLogs = simulatedServerLogs,
+          simulatedProxyLogs = simulatedProxyLogs,
+      )
 
   // ── Happy startup ──────────────────────────────────────────────────
 
@@ -142,14 +92,14 @@ class BlueGreenModeRenderTest {
         "expected proxy.configure() call with the correct ports, got: ${proxy.calls}",
     )
     assertTrue(proxy.calls.any { it.startsWith("start(") })
-    assertTrue(proxy.calls.contains("waitForReady"))
+    assertTrue(proxy.calls.contains("awaitReady"))
   }
 
   // ── Metadata resolve failure ───────────────────────────────────────
 
   @Test
   fun `metadata resolve failure aborts before touching velocity`() {
-    val (m, f, p) = newMode().also { it.second.gradle.nextMetadata = null }
+    val (m, f, p) = newMode().also { it.fixture.gradle.nextMetadata = null }
     val outcome = m.runStartup()
 
     assertEquals(DevSession.StartupOutcome.Aborted, outcome)
@@ -162,7 +112,7 @@ class BlueGreenModeRenderTest {
   @Test
   fun `metadata task failure routes to BuildFailed without touching the proxy`() {
     val (mode, fixture, proxy) =
-        newMode().also { it.second.gradle.nextMetadataResult = MetadataResult.TaskFailed }
+        newMode().also { it.fixture.gradle.nextMetadataResult = MetadataResult.TaskFailed }
     val outcome = mode.runStartup()
 
     assertEquals(DevSession.StartupOutcome.BuildFailed, outcome)
@@ -194,36 +144,6 @@ class BlueGreenModeRenderTest {
         mode.fixRecoveryEntered,
         "runStartup must not call enterFixRecovery internally; control returns to run()",
     )
-  }
-
-  // ── Proxy failed to start ──────────────────────────────────────────
-
-  @Test
-  fun `proxy failed to start emits failure line and bails before paper server`() {
-    val (mode, fixture, proxy) = newMode(proxyReadyResult = false)
-
-    val outcome = mode.runStartup()
-
-    assertEquals(DevSession.StartupOutcome.Aborted, outcome)
-    assertTrue(fixture.terminal.writes.any { it.contains("Proxy failed to start") })
-    assertFalse(fixture.terminal.writes.any { it.contains("Watching for changes") })
-    assertTrue(proxy.calls.contains("waitForReady"))
-  }
-
-  // ── Paper server failed to start ───────────────────────────────────
-
-  @Test
-  fun `paper server failed to start emits failure line after proxy is up`() {
-    val (mode, fixture, _) = newMode(readyResult = false)
-
-    val outcome = mode.runStartup()
-
-    assertEquals(DevSession.StartupOutcome.Aborted, outcome)
-    // Proxy did come up successfully.
-    assertTrue(fixture.terminal.writes.any { it.contains("Velocity proxy ready") })
-    // But the paper server failed.
-    assertTrue(fixture.terminal.writes.any { it.contains("Server failed to start") })
-    assertFalse(fixture.terminal.writes.any { it.contains("Watching for changes") })
   }
 
   // ── Native deploy: jar into plugins/, no LoadRequest ───────────────

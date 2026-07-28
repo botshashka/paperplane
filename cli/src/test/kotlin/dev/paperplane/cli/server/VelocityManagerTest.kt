@@ -150,4 +150,116 @@ class VelocityManagerTest {
     val manager = VelocityManager(tempDir, ui)
     manager.stop()
   }
+
+  // ── awaitReady ─────────────────────────────────────────────────────
+  // "Proxy failed to start" alone can't tell a Velocity that crashed on its config from one that is
+  // merely slow, and by the time the user reads it the proxy is gone. Every branch is pinned here.
+
+  @Test
+  fun `awaitReady reports NotStarted when there is no process`() {
+    assertEquals(
+        VelocityManager.ProxyReadiness.NotStarted,
+        VelocityManager(tempDir, ui).awaitReady(port = 1, timeoutMs = 300),
+    )
+  }
+
+  @Test
+  fun `awaitReady reports Ready once something accepts on the port`() {
+    val manager = VelocityManager(tempDir, ui)
+    java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { listener ->
+      withSleeperProcess(manager) {
+        assertEquals(
+            VelocityManager.ProxyReadiness.Ready,
+            manager.awaitReady(port = listener.localPort, timeoutMs = 5_000),
+        )
+      }
+    }
+  }
+
+  @Test
+  fun `awaitReady reports Died when the proxy exits before binding its port`() {
+    val manager = VelocityManager(tempDir, ui)
+    // A Velocity that rejects its own velocity.toml exits during startup and never binds. Reported
+    // as a timeout it would read as "slow, try again"; the fix is in the proxy log above.
+    withExitedProcess(manager) {
+      assertEquals(
+          VelocityManager.ProxyReadiness.Died,
+          manager.awaitReady(port = closedPort(), timeoutMs = 5_000),
+      )
+    }
+  }
+
+  @Test
+  fun `awaitReady reports TimedOut when a live proxy never binds its port`() {
+    val manager = VelocityManager(tempDir, ui)
+    withSleeperProcess(manager) {
+      assertEquals(
+          VelocityManager.ProxyReadiness.TimedOut,
+          manager.awaitReady(port = closedPort(), timeoutMs = 300),
+      )
+    }
+  }
+
+  @Test
+  fun `every ProxyReadiness carries a distinct non-blank description`() {
+    // The descriptions are the user-visible half of the type: two states sharing one sentence is
+    // the failure this exists to prevent, and it would otherwise only show up in a real run.
+    val all =
+        listOf(
+            VelocityManager.ProxyReadiness.Ready,
+            VelocityManager.ProxyReadiness.NotStarted,
+            VelocityManager.ProxyReadiness.Died,
+            VelocityManager.ProxyReadiness.TimedOut,
+        )
+    val descriptions = all.map { it.description }
+    assertTrue(descriptions.none { it.isBlank() }, "got: $descriptions")
+    assertEquals(all.size, descriptions.toSet().size, "states must not share a description")
+    // toString is what an assertion message interpolates; an object identity there says nothing.
+    assertEquals(descriptions, all.map { it.toString() })
+  }
+
+  /** A loopback port with nothing on it: bound to claim it, then released. */
+  private fun closedPort(): Int =
+      java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
+
+  /**
+   * Installs a real, long-lived child process as the manager's, so the readiness poll sees a live
+   * proxy without launching Velocity. Mirrors `PaperServerManagerSocketTest.withSleeperProcess` —
+   * an actual [Process] is the point, since `isAlive` is what the loop branches on.
+   */
+  private fun withSleeperProcess(manager: VelocityManager, body: () -> Unit) {
+    val src = File(tempDir, "Sleeper.java")
+    if (!src.exists()) {
+      src.writeText(
+          "public class Sleeper { public static void main(String[] a) throws Exception { Thread.sleep(120_000); } }"
+      )
+    }
+    val javaBin = File(File(System.getProperty("java.home"), "bin"), "java").absolutePath
+    val proc = ProcessBuilder(javaBin, src.absolutePath).start()
+    installProcess(manager, proc)
+    try {
+      body()
+    } finally {
+      proc.destroyForcibly()
+    }
+  }
+
+  /** As [withSleeperProcess], but the process has already exited before the wait begins. */
+  private fun withExitedProcess(manager: VelocityManager, body: () -> Unit) {
+    val src = File(tempDir, "Exiter.java")
+    if (!src.exists()) {
+      src.writeText("public class Exiter { public static void main(String[] a) { } }")
+    }
+    val javaBin = File(File(System.getProperty("java.home"), "bin"), "java").absolutePath
+    val proc = ProcessBuilder(javaBin, src.absolutePath).start()
+    proc.waitFor()
+    installProcess(manager, proc)
+    body()
+  }
+
+  private fun installProcess(manager: VelocityManager, proc: Process) {
+    val field = VelocityManager::class.java.getDeclaredField("process")
+    field.isAccessible = true
+    field.set(manager, proc)
+  }
 }

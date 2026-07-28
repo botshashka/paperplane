@@ -1,6 +1,7 @@
 package dev.paperplane.cli.commands
 
 import com.github.ajalt.clikt.core.parse
+import dev.paperplane.cli.Versions
 import dev.paperplane.cli.testing.RenderTestBase
 import dev.paperplane.cli.ui.RecordingTerminal
 import dev.paperplane.cli.ui.assertEmittedInOrder
@@ -67,6 +68,60 @@ class InitCommandRenderTest : RenderTestBase() {
         "paperplane.yml",
         "PaperPlane setup complete",
     )
+  }
+
+  @Test
+  fun `the detected Paper version is written to paperplane yml`() {
+    writeKtsBuildFile(paperVersion = "1.21.4")
+    val (cmd, _) = newCommand()
+
+    cmd.parse(emptyList())
+
+    assertTrue(
+        File(canonicalTempDir, "paperplane.yml").readText().contains("1.21.4"),
+        "the version the project compiles against is the one the dev server must run",
+    )
+  }
+
+  @Test
+  fun `a date-scheme coordinate is detected, not silently replaced with whatever is newest`() {
+    // The 26.x coordinate carries no `-R0.1-SNAPSHOT` marker — Paper publishes build-pinned
+    // versions there and documents a Gradle dynamic version instead. A pattern that required the
+    // marker matched nothing here and fell through to "resolve the latest Paper", writing a
+    // version the plugin was never compiled against into paperplane.yml, with no warning. Offline
+    // that is the pinned fallback, which is how this asserts it: 26.1.2 is neither.
+    File(canonicalTempDir, "build.gradle.kts")
+        .writeText(
+            """
+            plugins {
+                java
+            }
+            dependencies {
+                compileOnly("io.papermc.paper:paper-api:26.1.2.build.+")
+            }
+            """
+                .trimIndent()
+        )
+    val (cmd, _) = newCommand()
+
+    cmd.parse(emptyList())
+
+    val config = File(canonicalTempDir, "paperplane.yml").readText()
+    assertTrue(config.contains("26.1.2"), "expected the coordinate's own version; got: $config")
+    assertFalse(config.contains(Versions.PAPER_FALLBACK))
+  }
+
+  @Test
+  fun `a two-segment date-scheme coordinate keeps both its segments`() {
+    File(canonicalTempDir, "build.gradle.kts")
+        .writeText("""dependencies { compileOnly("io.papermc.paper:paper-api:26.2.build.+") }""")
+    val (cmd, _) = newCommand()
+
+    cmd.parse(emptyList())
+
+    val config = File(canonicalTempDir, "paperplane.yml").readText()
+    assertTrue(config.contains("26.2"), config)
+    assertFalse(config.contains("26.2.build"), "the build qualifier is not a Minecraft version")
   }
 
   // ── Idempotent re-run ──────────────────────────────────────────────

@@ -147,8 +147,34 @@ class PaperPlanePlugin : Plugin<Project> {
   }
 
   /**
-   * The Paper API minor version (`1.21.4-R0.1-SNAPSHOT` → `1.21`) this project compiles against, or
-   * null when it declares none.
+   * The `api-version` implied by a declared `paper-api` coordinate.
+   *
+   * The two coordinate schemes carry the api-version differently:
+   * - Legacy: `1.21.4-R0.1-SNAPSHOT` → `1.21` (the minor line).
+   * - Date-based: `26.1.2.build.74-stable` / `26.1.2.build.+` / `26.1.2` → `26.1.2` (the full id,
+   *   as Paper's own `apiVersioning.json` reports it).
+   *
+   * The scheme is decided by the leading segment, never by the coordinate's suffix: a date-scheme
+   * version spelled without `.build.` must not fall through to the two-segment legacy rule. That
+   * would yield `26.1`, which is not merely a looser floor — [MetadataTask] publishes this value as
+   * `paperApiVersion` and `DevSession.resolveMcVersion` downloads it verbatim, so a wrong answer
+   * surfaces as a 404 from Fill.
+   *
+   * Mirrors `Versions.apiVersion` in the CLI. The two modules cannot share code — the gradle-plugin
+   * is published to user projects and cannot depend on the CLI — so a scheme change must update
+   * both. They are written to the same shape (extract the segments, branch on the scheme, take the
+   * whole id or the first two) so the pair can be diffed by eye; each side has a golden test —
+   * `ApiVersionParsingTest` here, `VersionsTest` there.
+   */
+  internal fun parseApiVersion(version: String): String? {
+    val match = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?""").find(version) ?: return null
+    val (major, minor, patch) = match.destructured
+    val isDateScheme = major.toInt() > 1
+    return if (isDateScheme && patch.isNotEmpty()) "$major.$minor.$patch" else "$major.$minor"
+  }
+
+  /**
+   * The Paper api-version this project compiles against, or null when it declares none.
    *
    * `allDependencies` rather than `dependencies`: the latter holds only what was declared
    * *directly* on a configuration and does not traverse `extendsFrom`, so a `java-library` project
@@ -166,9 +192,7 @@ class PaperPlanePlugin : Plugin<Project> {
       for (dep in config.allDependencies) {
         if (dep.group == "io.papermc.paper" && dep.name == "paper-api") {
           val version = dep.version ?: continue
-          // Parse "1.21.4-R0.1-SNAPSHOT" → "1.21"
-          val match = Regex("""^(\d+\.\d+)""").find(version)
-          return match?.groupValues?.get(1)
+          return parseApiVersion(version)
         }
       }
     }

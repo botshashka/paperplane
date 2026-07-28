@@ -234,17 +234,17 @@ internal open class BlueGreenMode(
     val proxyStart = System.currentTimeMillis()
     val velocityJar = session.ui.spin("Downloading Velocity...") { velocityDownloader.download() }
     velocityManager.start(velocityJar)
-    val proxyReady =
+    val proxyReadiness =
         session.ui.spin("Starting Velocity proxy...") {
-          velocityManager.waitForReady(PaperServerManager.DEFAULT_PORT)
+          velocityManager.awaitReady(PaperServerManager.DEFAULT_PORT)
         }
     val proxyDuration = session.formatDuration(System.currentTimeMillis() - proxyStart)
 
-    return if (proxyReady) {
+    return if (proxyReadiness.isReady) {
       session.ui.success("Velocity proxy ready", proxyDuration)
       true
     } else {
-      session.ui.error("Proxy failed to start", proxyDuration)
+      session.ui.readinessFailed("Proxy failed to start", proxyDuration, proxyReadiness)
       false
     }
   }
@@ -411,14 +411,19 @@ internal open class BlueGreenMode(
 
     val serverStart = System.currentTimeMillis()
     standby.start(paperJar, session.launchSpec)
-    val ready =
-        session.ui.spin("Starting ${standbySlot.serverName} server...") { standby.waitForReady() }
+    val readiness =
+        session.ui.spin("Starting ${standbySlot.serverName} server...") { standby.awaitReady() }
     val serverDuration = session.formatDuration(System.currentTimeMillis() - serverStart)
 
-    if (!ready) {
-      session.ui.error("Standby server failed to start", serverDuration)
+    if (!readiness.isReady) {
+      session.ui.readinessFailed("Standby server failed to start", serverDuration, readiness)
       standby.stop()
-      active.ipc.sendStatus(CompanionWire.STATE_ERROR, message = "Standby failed to start")
+      // The players are on the active server, watching a swap that isn't coming. They get the cause
+      // too — the console line is on the developer's screen, not theirs.
+      active.ipc.sendStatus(
+          CompanionWire.STATE_ERROR,
+          message = readiness.asBroadcast("Standby failed to start"),
+      )
       return false
     }
 
@@ -453,15 +458,34 @@ internal open class BlueGreenMode(
       // Pre-warmed standby runs silently — its logs would interleave with the active server's.
       standby.logSuppressed = true
       standby.start(paperJar, session.launchSpec)
-      standby.waitForReady()
-    } catch (_: Exception) {
-      // Pre-warm is best-effort; failure here doesn't affect the active server
+      val readiness = standby.awaitReady()
+      // Not an `error`: the active server is fine and the session continues, so this is not a step
+      // that failed in front of the user. But it isn't nothing either — every later swap now pays a
+      // cold start, and if the cause is standing (a companion that can't enable on this slot) every
+      // swap will fail the same way with no hint that the pre-warm has been failing all along.
+      // asyncWarning, not warning: this usually runs on the stop-and-prewarm thread, where the open
+      // block is the transient "Watching for changes..." footer that the next phase erases.
+      if (!readiness.isReady) {
+        session.ui.asyncWarning(
+            "Standby pre-warm failed, the next swap will start cold: ${readiness.description}"
+        )
+      }
+      // Every step above is best-effort I/O — a state sync, a jar copy, a process launch — and any
+      // of them can throw something different. Broad by intent: nothing here may take the session
+      // down with it.
+    } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+      // Named for the same reason as above — a silently skipped pre-warm looks exactly like a slow
+      // one, and the message is the only thing that says which step gave up.
+      session.ui.asyncWarning(
+          "Standby pre-warm failed, the next swap will start cold: " +
+              (e.message ?: e::class.simpleName)
+      )
     }
   }
 
   // ── Wait-for-fix helpers ────────────────────────────────────────────
 
-  private fun ensureProxyRunning() {
+  internal fun ensureProxyRunning() {
     if (velocityManager.isRunning()) return
     val velocityJar = velocityDownloader.download()
     velocityManager.configure(
@@ -470,7 +494,13 @@ internal open class BlueGreenMode(
         proxyPort = PaperServerManager.DEFAULT_PORT,
     )
     velocityManager.start(velocityJar)
-    velocityManager.waitForReady(PaperServerManager.DEFAULT_PORT)
+    // The recovery path can't abort on this — the fixed server is still worth starting, and the
+    // caller has no failure channel — but it must not swallow it either: without the proxy, players
+    // reconnect to nothing and the only symptom is a server that looks ready and can't be joined.
+    val readiness = velocityManager.awaitReady(PaperServerManager.DEFAULT_PORT)
+    if (!readiness.isReady) {
+      session.ui.readinessFailed("Proxy failed to start", null, readiness)
+    }
   }
 
   internal fun startFixedServer(metadata: ProjectMetadata, paperJar: File): RunningState? {
@@ -486,16 +516,16 @@ internal open class BlueGreenMode(
 
     val serverStart = System.currentTimeMillis()
     blue.start(paperJar, session.launchSpec)
-    val ready = blue.waitForReady()
+    val readiness = blue.awaitReady()
     val serverDuration = session.formatDuration(System.currentTimeMillis() - serverStart)
-    return if (ready) {
+    return if (readiness.isReady) {
       session.ui.success("Server ready", serverDuration)
       blue.ipc.sendStatus(CompanionWire.STATE_READY, duration = serverDuration)
       velocityManager.writeActiveServer("server")
       lane.confirmFullSwap(baselines[Slot.SERVER]!!)
       RunningState(metadata, paperJar)
     } else {
-      session.ui.error("Server failed to start", serverDuration)
+      session.ui.readinessFailed("Server failed to start", serverDuration, readiness)
       null
     }
   }

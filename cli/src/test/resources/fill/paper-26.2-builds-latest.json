@@ -1,0 +1,22 @@
+{
+    "id": 65,
+    "time": "2026-07-22T08:55:19Z",
+    "channel": "BETA",
+    "commits": [
+        {
+            "sha": "fc9375aa0768aadd5326bd7f4459be99ec55e76a",
+            "time": "2026-07-22T08:54:29Z",
+            "message": "[ci skip[ Update build and publish_pr actions (#14070)"
+        }
+    ],
+    "downloads": {
+        "server:default": {
+            "name": "paper-26.2-65.jar",
+            "checksums": {
+                "sha256": "d290ee2a3ae92fea10afb0c74f797023d74cfd72cbcee44314e0c50d5551f2c6"
+            },
+            "size": 61742791,
+            "url": "https://fill-data.papermc.io/v1/objects/d290ee2a3ae92fea10afb0c74f797023d74cfd72cbcee44314e0c50d5551f2c6/paper-26.2-65.jar"
+        }
+    }
+}

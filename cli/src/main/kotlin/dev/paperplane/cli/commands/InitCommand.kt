@@ -8,7 +8,14 @@ import java.io.File
 
 class InitCommand(private val ui: TerminalUI) : CliktCommand(name = "init") {
   companion object {
-    private val PAPER_VERSION_PATTERN = Regex("""paper-api[:'"]([^'"]+)-R""")
+    /**
+     * Reads the Minecraft version out of a `paper-api` coordinate, in either scheme: `1.21.4` from
+     * `1.21.4-R0.1-SNAPSHOT`, `26.1.2` from `26.1.2.build.+`. Matching only the leading numeric
+     * segments is what spans both — the legacy `-R` marker does not exist on the 26.x line, and a
+     * pattern that requires it silently falls through to "resolve whatever Fill calls latest",
+     * writing a Paper the plugin was never compiled against into `paperplane.yml`.
+     */
+    private val PAPER_VERSION_PATTERN = Regex("""paper-api[:'"](\d+\.\d+(?:\.\d+)?)""")
   }
 
   private val projectDir = File(System.getProperty("user.dir"))

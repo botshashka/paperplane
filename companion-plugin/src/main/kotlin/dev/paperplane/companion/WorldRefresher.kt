@@ -1,9 +1,7 @@
 package dev.paperplane.companion
 
 import com.google.gson.annotations.SerializedName
-import java.io.DataInputStream
 import java.io.File
-import java.io.IOException
 import java.util.UUID
 import org.bukkit.World
 import org.bukkit.WorldCreator
@@ -13,7 +11,12 @@ import org.bukkit.plugin.java.JavaPlugin
 /**
  * The companion's secondary-world primitives for the void-only world-refresh pattern: the server's
  * default world is a tiny void world that never changes; the actual dev world is a secondary world
- * the CLI syncs into the world container and asks this class to (re)load.
+ * the CLI syncs into place and asks this class to (re)load.
+ *
+ * Every on-disk assumption about where "into place" is, and about what a world's files claim, lives
+ * in [WorldLayout] — Paper 26.x moved secondary worlds inside the primary level and replaced
+ * `uid.dat` with a saved-data file, and this class runs unchanged on both lines because it never
+ * spells either shape out itself.
  *
  * [refresh] is one half of the fresh-server swap sequence — the CLI syncs world files, requests the
  * refresh, and only then host-loads the plugin (world refresh strictly precedes host-load, so
@@ -26,11 +29,12 @@ import org.bukkit.plugin.java.JavaPlugin
 class WorldRefresher(
     private val plugin: JavaPlugin,
     /**
-     * Where world directories live — the server root for PaperPlane-managed servers. Injected
-     * rather than read from `server.worldContainer` so tests can point it at a temp dir (and
-     * because MockBukkit doesn't implement `getWorldContainer`).
+     * Where this server keeps world files and how it stores world identity — the two things that
+     * differ between Paper's world layouts, and the only on-disk facts this class is allowed to
+     * assume. Injected rather than detected here so tests can point it at a temp dir on either
+     * layout (and because MockBukkit implements neither API [WorldLayout.detect] reads).
      */
-    private val worldContainer: File,
+    private val layout: WorldLayout,
     /**
      * Loads the world [WorldCreator] describes, or null when the server refuses. Injectable for the
      * same reason [unloadWorld] is: MockBukkit always succeeds, so the refusal branches are
@@ -63,13 +67,20 @@ class WorldRefresher(
     /**
      * [reloaded] is true when a previous incarnation was found loaded and unloaded before this load
      * — the difference between a first load and a genuine replacement. It is the only proof of that
-     * available across the socket: the world's UUID deliberately survives a refresh (see
-     * [resolveUidCollision]), so it cannot distinguish the two.
+     * available across the socket: a refresh deliberately preserves the world's persisted identity
+     * (see [resolveIdentityCollision]), so the UUID cannot distinguish the two.
      */
     data class Ok(
         override val worldName: String,
         override val durationMs: Long,
         val reloaded: Boolean,
+        /**
+         * The loaded world's UUID. Reported because it is otherwise unobservable off-server, and
+         * the failure [resolveIdentityCollision] exists to prevent — two worlds coming up claiming
+         * one identity — is silent on Paper 26.x. A caller holding these can see a collision; a
+         * caller that can't see them has to trust that it didn't happen.
+         */
+        val worldUuid: UUID,
     ) : Outcome()
 
     data class Failed(
@@ -91,11 +102,31 @@ class WorldRefresher(
         Outcome.Failed(worldName, message, System.currentTimeMillis() - start)
 
     val defaultWorld = plugin.server.worlds.firstOrNull()
-    refreshGuardFailure(worldName, defaultWorld?.name)?.let {
+    val previous = plugin.server.getWorld(worldName)
+    prepareForLoad(worldName, defaultWorld, previous)?.let {
       return failed(it)
     }
+    val loaded =
+        createWorld(WorldCreator(worldName))
+            ?: return failed("the server refused to load world '$worldName'")
+    plugin.logger.info("Refreshed world '$worldName'")
+    return Outcome.Ok(
+        worldName,
+        System.currentTimeMillis() - start,
+        reloaded = previous != null,
+        worldUuid = loaded.uid,
+    )
+  }
 
-    val previous = plugin.server.getWorld(worldName)
+  /**
+   * Everything that must hold, or be cleared, before [worldName] can be loaded: the request is
+   * well-formed, any previous incarnation is unloaded, and no other world still claims its
+   * identity. Returns the reason it can't proceed, or null when the load may go ahead.
+   */
+  private fun prepareForLoad(worldName: String, defaultWorld: World?, previous: World?): String? {
+    refreshGuardFailure(worldName, defaultWorld?.name)?.let {
+      return it
+    }
     if (previous != null) {
       // Unload refuses while players stand in the world; parking them at the default spawn is the
       // mechanical minimum. Where players should actually end up is presentation-time policy that
@@ -105,35 +136,41 @@ class WorldRefresher(
         for (player in previous.players) player.teleport(parkAt)
       }
       if (!unloadWorld(previous, false)) {
-        return failed("could not unload the previous incarnation of '$worldName'")
+        return "could not unload the previous incarnation of '$worldName'"
       }
     }
-
-    resolveUidCollision(worldName)
-    createWorld(WorldCreator(worldName))
-        ?: return failed("the server refused to load world '$worldName'")
-    plugin.logger.info("Refreshed world '$worldName'")
-    return Outcome.Ok(worldName, System.currentTimeMillis() - start, reloaded = previous != null)
+    return resolveIdentityCollision(worldName)
   }
 
   /**
-   * A world directory cloned from a still-loaded world carries that world's `uid.dat`, and Bukkit
-   * refuses to load two worlds with the same UUID — `createWorld` returns null with only a console
-   * line. Deleting the copy's `uid.dat` mints a fresh UUID for the new incarnation; done only on a
+   * A world directory cloned from a still-loaded world carries that world's persisted identity, so
+   * the clone would come up claiming a UUID another world already holds. Deleting the copy's
+   * identity file makes the server mint a fresh UUID for the new incarnation; done only on a
    * genuine collision (or an unreadable file) so an ordinary refresh keeps its stable world UUID.
+   *
+   * The consequence of NOT doing this differs by Paper line, and 26.x is the worse of the two:
+   * - `≤ 1.21.x` refuses the load outright — `createWorld` returns null with only a console line.
+   * - `26.x` performs no uniqueness check at all and loads the world with the duplicate UUID, so
+   *   `Bukkit.getWorld(uuid)` starts resolving to whichever incarnation it finds first. A refusal
+   *   is at least visible; silent aliasing is not, which is why this stays a pre-flight step rather
+   *   than something inferred from a failed load.
+   *
+   * Returns the reason the collision could not be cleared, or null when the world is safe to load.
+   * A delete that fails — an open handle on Windows, a read-only file — has to abort the refresh:
+   * loading anyway on 26.x produces exactly the silent aliasing above, reported as a successful
+   * [Outcome.Ok] that nothing downstream can tell apart from a clean load.
    */
-  private fun resolveUidCollision(worldName: String) {
-    val uidFile = File(File(worldContainer, worldName), "uid.dat")
-    if (!uidFile.isFile) return
-    val uuid =
-        try {
-          DataInputStream(uidFile.inputStream().buffered()).use {
-            UUID(it.readLong(), it.readLong())
-          }
-        } catch (_: IOException) {
-          null // unreadable — the server would trip over it, so mint fresh below
-        }
-    if (uuid == null || plugin.server.getWorld(uuid) != null) uidFile.delete()
+  private fun resolveIdentityCollision(worldName: String): String? {
+    val identityFile = layout.identityFile(worldName)
+    if (!identityFile.isFile) return null
+    // Unreadable claims are cleared too: the server would either trip over the file or invent a
+    // UUID behind it, and neither is worth preserving over a fresh identity.
+    val uuid = layout.readIdentity(worldName)
+    if (uuid != null && plugin.server.getWorld(uuid) == null) return null
+    if (!identityFile.delete() && identityFile.isFile) {
+      return "could not clear world '$worldName's stale identity at ${identityFile.absolutePath}"
+    }
+    return null
   }
 
   /** The reason [worldName] can't be refreshed at all, or null when the request is well-formed. */
@@ -143,8 +180,8 @@ class WorldRefresher(
         worldName == defaultWorldName ->
             "'$worldName' is the server's default world, which Bukkit cannot unload — " +
                 "the dev world must load under a different name than the server's level-name"
-        !File(File(worldContainer, worldName), "level.dat").isFile ->
-            "no world files for '$worldName' in ${worldContainer.absolutePath} — " +
+        !layout.hasWorldData(worldName) ->
+            "no world files for '$worldName' in ${layout.worldRoot.absolutePath} — " +
                 "world sync must complete before the refresh"
         else -> null
       }
@@ -156,7 +193,9 @@ class WorldRefresher(
    */
   fun warmup(): Outcome {
     val start = System.currentTimeMillis()
-    val dir = File(worldContainer, WARMUP_WORLD_NAME)
+    // On the dimension layout this is a directory INSIDE the live level, not a sibling of it —
+    // resolving it through the layout is what stops the warmup world silently accumulating there.
+    val dir = layout.directoryOf(WARMUP_WORLD_NAME)
     dir.deleteRecursively() // a leftover from a crashed run must not be loaded as a stale world
 
     val world =
@@ -180,7 +219,12 @@ class WorldRefresher(
           System.currentTimeMillis() - start,
       )
     }
-    return Outcome.Ok(WARMUP_WORLD_NAME, System.currentTimeMillis() - start, reloaded = false)
+    return Outcome.Ok(
+        WARMUP_WORLD_NAME,
+        System.currentTimeMillis() - start,
+        reloaded = false,
+        worldUuid = world.uid,
+    )
   }
 
   /**
@@ -235,5 +279,9 @@ data class HostWorldReport(
     val worldName: String,
     val durationMs: Long,
     val reloaded: Boolean = false,
+    /**
+     * The loaded world's UUID as a string; absent on a failure. See [WorldRefresher.Outcome.Ok].
+     */
+    val worldUuid: String? = null,
     val message: String? = null,
 )

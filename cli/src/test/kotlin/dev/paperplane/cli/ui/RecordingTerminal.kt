@@ -25,25 +25,36 @@ class RecordingTerminal(
   private val lineWrites = mutableListOf<String>()
   private var rawModeEntryCount = 0
 
+  /**
+   * Every access is synchronized. [TerminalUI] serializes its own writers, but a reader is not one
+   * of them: the dev server's server-output thread keeps writing while a test reads, and the E2E
+   * harness reads this transcript as evidence of a failure it is trying to explain. An
+   * unsynchronized read there could throw or hand back a torn buffer — losing the evidence to the
+   * race.
+   */
+  private val monitor = Any()
+
   /** Every line emitted via [writeLine], in order. */
   val writes: List<String>
-    get() = lineWrites.toList()
+    get() = synchronized(monitor) { lineWrites.toList() }
 
   /** Full unbuffered output including partial-line writes (ANSI sequences, prompts). */
   val raw: String
-    get() = buffer.toString()
+    get() = synchronized(monitor) { buffer.toString() }
 
   /** How many times [enterRawMode] has been invoked. Useful for asserting nested-view reuse. */
   val rawModeEntries: Int
-    get() = rawModeEntryCount
+    get() = synchronized(monitor) { rawModeEntryCount }
 
   override fun write(text: String) {
-    buffer.append(text)
+    synchronized(monitor) { buffer.append(text) }
   }
 
   override fun writeLine(text: String) {
-    buffer.append(text).append('\n')
-    lineWrites += text
+    synchronized(monitor) {
+      buffer.append(text).append('\n')
+      lineWrites += text
+    }
   }
 
   override fun flush() {
@@ -51,7 +62,7 @@ class RecordingTerminal(
   }
 
   override fun enterRawMode(): AutoCloseable {
-    rawModeEntryCount++
+    synchronized(monitor) { rawModeEntryCount++ }
     return AutoCloseable {}
   }
 
@@ -59,8 +70,10 @@ class RecordingTerminal(
 
   /** Erases the recorded buffer and line list. Call between phases of a multi-step test. */
   fun clear() {
-    buffer.setLength(0)
-    lineWrites.clear()
+    synchronized(monitor) {
+      buffer.setLength(0)
+      lineWrites.clear()
+    }
   }
 
   private object EmptyReader : NonBlockingReader() {

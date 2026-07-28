@@ -7,10 +7,12 @@ import dev.paperplane.cli.devserver.InstantSwapReport
 import dev.paperplane.cli.devserver.InstantSwapRequest
 import dev.paperplane.cli.devserver.LoadReport
 import dev.paperplane.cli.devserver.LoadRequest
+import dev.paperplane.cli.devserver.ServerWorldPaths
 import dev.paperplane.cli.devserver.WorldRefreshRequest
 import dev.paperplane.cli.devserver.WorldReport
 import dev.paperplane.cli.devserver.WorldWarmupRequest
 import dev.paperplane.cli.devserver.instant.RedefineCapability
+import java.io.File
 
 /**
  * Wire codec for the CLI↔companion socket: NDJSON — one JSON object per line, UTF-8, discriminated
@@ -106,6 +108,7 @@ internal object CompanionWire {
               protocolVersion = obj.int("protocolVersion"),
               serverReady = obj.bool("serverReady"),
               capability = obj.capability("capability"),
+              worldPaths = obj.worldPaths("worldPaths"),
           )
       TYPE_READY -> CompanionEvent.Ready
       TYPE_SAVE_COMPLETE -> CompanionEvent.SaveComplete
@@ -151,6 +154,18 @@ internal object CompanionWire {
           ?.takeIf { it.isJsonPrimitive }
           ?.let { runCatching { gson.fromJson(it, RedefineCapability::class.java) }.getOrNull() }
           ?: RedefineCapability.NONE
+
+  /**
+   * The companion's world directories, or null when absent or incomplete. Both paths are required
+   * together — half an answer is worse than none here, because a caller would sync world files
+   * somewhere the server never reads and get a silently empty world instead of an error.
+   */
+  private fun JsonObject.worldPaths(name: String): ServerWorldPaths? {
+    val paths = get(name)?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+    val root = paths.str("worldRoot")?.takeIf { it.isNotBlank() } ?: return null
+    val primary = paths.str("primaryWorldDir")?.takeIf { it.isNotBlank() } ?: return null
+    return ServerWorldPaths(File(root), File(primary))
+  }
 }
 
 /** One decoded companion→CLI message. See [CompanionWire] for the full wire contract. */
@@ -158,12 +173,14 @@ internal sealed interface CompanionEvent {
   /**
    * Handshake reply. [serverReady] snapshots whether `ServerLoadEvent` already fired — the CLI may
    * be reconnecting to a long-running server. [capability] is the live JVM's redefine tier — a
-   * property of the running server process, so per-connection is exactly per-JVM.
+   * property of the running server process, so per-connection is exactly per-JVM. [worldPaths] is
+   * the same kind of fact about the server's filesystem, null when the companion couldn't read it.
    */
   data class Welcome(
       val protocolVersion: Int,
       val serverReady: Boolean,
       val capability: RedefineCapability = RedefineCapability.NONE,
+      val worldPaths: ServerWorldPaths? = null,
   ) : CompanionEvent
 
   /** The server finished full startup (`ServerLoadEvent`). */

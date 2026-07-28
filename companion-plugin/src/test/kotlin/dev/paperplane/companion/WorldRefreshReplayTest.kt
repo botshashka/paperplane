@@ -18,7 +18,7 @@ import org.junit.jupiter.api.io.TempDir
 
 /**
  * Replays the CLI→companion direction of the world-refresh session REALLY captured from the CLI
- * module's `WorldRefreshE2ETest` against Paper 1.21.11 —
+ * module's `WorldRefreshE2ETest` against Paper 26.1.2 —
  * `fixtures/protocol-log-world-refresh.ndjson` — into a live [CompanionSocketServer] over TCP. Pins
  * the companion's parse of what the real CLI actually sends for the world primitives; the CLI
  * module's twin replays the companion→CLI direction. The captured hello is re-stamped with this
@@ -92,14 +92,14 @@ class WorldRefreshReplayTest {
         writer.flush()
 
         awaitTrue("all world messages dispatched") {
-          statuses.size == 1 && warmups.size == 1 && refreshes.size == 3
+          statuses.size == 1 && warmups.size == 1 && refreshes.size == 4
         }
       }
 
       assertEquals("saving", statuses.single().state, "the real session triggered a flushed save")
       assertTrue(warmups.single().requestId.isNotEmpty())
       assertEquals(
-          listOf("devworld", "devworld", "never_synced"),
+          listOf("devworld", "devworld", "devworld2", "never_synced"),
           refreshes.map { it.worldName },
           "the captured refreshes must arrive with their world names intact",
       )

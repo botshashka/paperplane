@@ -35,6 +35,8 @@ class FakeCompanionSocket(
     private val serverReadyOnWelcome: Boolean = false,
     /** The redefine capability the welcome advertises; null omits the field entirely. */
     private val capability: String? = "body-only",
+    /** The world directories the welcome advertises; null omits the field entirely. */
+    private val worldPaths: Pair<String, String>? = null,
 ) : AutoCloseable {
   private val gson = Gson()
   private val serverSocket = ServerSocket()
@@ -108,6 +110,15 @@ class FakeCompanionSocket(
               addProperty("protocolVersion", welcomeProtocolVersion)
               addProperty("serverReady", serverReadyOnWelcome)
               capability?.let { addProperty("capability", it) }
+              worldPaths?.let { (root, primary) ->
+                add(
+                    "worldPaths",
+                    JsonObject().apply {
+                      addProperty("worldRoot", root)
+                      addProperty("primaryWorldDir", primary)
+                    },
+                )
+              }
             }
             .toString()
     )

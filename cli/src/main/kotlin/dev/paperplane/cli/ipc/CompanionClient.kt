@@ -7,6 +7,7 @@ import dev.paperplane.cli.devserver.LoadReport
 import dev.paperplane.cli.devserver.LoadRequest
 import dev.paperplane.cli.devserver.LoadStatus
 import dev.paperplane.cli.devserver.LoadWaitResult
+import dev.paperplane.cli.devserver.ServerWorldPaths
 import dev.paperplane.cli.devserver.WorldRefreshRequest
 import dev.paperplane.cli.devserver.WorldReport
 import dev.paperplane.cli.devserver.WorldWaitResult
@@ -53,6 +54,11 @@ internal class CompanionClient(
     private const val HANDSHAKE_READ_TIMEOUT_MS = 2_000
     private const val AWAIT_POLL_INTERVAL_MS = 100L
     private const val READER_JOIN_TIMEOUT_MS = 500L
+
+    /** The one wording for a stale companion jar, whichever side of the dial notices it. */
+    internal fun protocolMismatchMessage(peerVersion: Int): String =
+        "companion speaks protocol $peerVersion, this CLI speaks " +
+            "${CompanionSocketFile.PROTOCOL_VERSION} — rebuild to refresh the companion jar"
   }
 
   /** Outcome of [connect]'s dial loop. */
@@ -98,6 +104,15 @@ internal class CompanionClient(
   var capability: RedefineCapability = RedefineCapability.NONE
     private set
 
+  /**
+   * Where the connected server keeps world files, from the welcome handshake. Null until
+   * authenticated, and null afterwards when the companion could not read them — see
+   * [dev.paperplane.cli.devserver.ServerWorldPaths] for why the CLI never substitutes a guess.
+   */
+  @Volatile
+  var worldPaths: ServerWorldPaths? = null
+    private set
+
   private val saveCompletions = LinkedBlockingQueue<Unit>()
   private val reports = LinkedBlockingQueue<LoadReport>()
   private val instantReports = LinkedBlockingQueue<InstantSwapReport>()
@@ -137,13 +152,22 @@ internal class CompanionClient(
    * One dial attempt: [ConnectOutcome.Connected] on success, [ConnectOutcome.CompanionFailed] on a
    * fatal version mismatch (won't heal by re-dialing — surface it now so the user gets "rebuild the
    * companion jar" instead of waiting out the whole timeout), or null to keep retrying.
+   *
+   * The version is checked from the handshake file, before dialing, because that is the only place
+   * a mismatch is actually observable: a stale companion validates the hello's version itself and
+   * closes the socket **without answering**, so the welcome-side check below never sees a reply —
+   * the CLI would read EOF, treat it as transient, and retry into a full dial timeout.
    */
-  private fun attemptDial(info: CompanionSocketInfo): ConnectOutcome? =
-      try {
-        if (tryConnect(info)) ConnectOutcome.Connected else null
-      } catch (e: ProtocolMismatchException) {
-        ConnectOutcome.CompanionFailed(e.message ?: "companion protocol mismatch")
-      }
+  private fun attemptDial(info: CompanionSocketInfo): ConnectOutcome? {
+    if (info.protocolVersion != CompanionSocketFile.PROTOCOL_VERSION) {
+      return ConnectOutcome.CompanionFailed(protocolMismatchMessage(info.protocolVersion))
+    }
+    return try {
+      if (tryConnect(info)) ConnectOutcome.Connected else null
+    } catch (e: ProtocolMismatchException) {
+      ConnectOutcome.CompanionFailed(e.message ?: "companion protocol mismatch")
+    }
+  }
 
   /**
    * One connect + handshake attempt. A transient failure — refused connection (stale port file),
@@ -168,10 +192,11 @@ internal class CompanionClient(
       synchronized(lock) {
         socket = candidate
         writer = out
-        // Publish the capability BEFORE flipping `connected`: every reader gates on isConnected,
-        // so setting it afterwards leaves a window where another thread sees a live connection
-        // whose capability still reads NONE.
+        // Publish the welcome's facts BEFORE flipping `connected`: every reader gates on
+        // isConnected, so setting them afterwards leaves a window where another thread sees a live
+        // connection whose capability still reads NONE and whose world paths are still absent.
         capability = welcome.capability
+        worldPaths = welcome.worldPaths
         connected = true
       }
       readerThread =
@@ -219,10 +244,7 @@ internal class CompanionClient(
         CompanionWire.decode(line) as? CompanionEvent.Welcome
             ?: throw IOException("invalid handshake reply: $line")
     if (welcome.protocolVersion != CompanionSocketFile.PROTOCOL_VERSION) {
-      throw ProtocolMismatchException(
-          "companion speaks protocol ${welcome.protocolVersion}, this CLI speaks " +
-              "${CompanionSocketFile.PROTOCOL_VERSION} — rebuild to refresh the companion jar"
-      )
+      throw ProtocolMismatchException(protocolMismatchMessage(welcome.protocolVersion))
     }
     return welcome
   }
@@ -295,20 +317,46 @@ internal class CompanionClient(
   fun sendWorldWarmup(request: WorldWarmupRequest): Boolean =
       send(CompanionWire.encodeWorldWarmup(request))
 
+  /** Why an [awaitReady] wait ended. [awaitServerReady] flattens this to a Boolean. */
+  sealed interface ReadyOutcome {
+    /** The companion streamed `ready`, or its welcome snapshot already said startup finished. */
+    object Ready : ReadyOutcome
+
+    /** The server process exited before readiness. */
+    object Died : ReadyOutcome
+
+    /** The connection dropped — the crash signal — while the process was still running. */
+    object Disconnected : ReadyOutcome
+
+    /** The deadline passed with the connection up and the process alive. */
+    object TimedOut : ReadyOutcome
+  }
+
   /**
-   * Waits for the explicit server-readiness event. Readiness already streamed (or snapshotted in
-   * the welcome) resolves immediately; the readiness check runs before the liveness checks so a
-   * ready-then-crashed server still reports the readiness that genuinely happened.
+   * Waits for the explicit server-readiness event, reporting WHY the wait ended. Readiness already
+   * streamed (or snapshotted in the welcome) resolves immediately; the readiness check runs before
+   * the liveness checks so a ready-then-crashed server still reports the readiness that genuinely
+   * happened.
+   *
+   * Death is checked before disconnection, not the reverse: a dead process also drops its socket,
+   * so answering [ReadyOutcome.Disconnected] there would name the symptom and lose the cause. A
+   * reported [ReadyOutcome.Disconnected] therefore means what it says — the socket went away while
+   * the process is still running.
    */
-  fun awaitServerReady(timeoutMs: Long, isAlive: () -> Boolean): Boolean {
+  fun awaitReady(timeoutMs: Long, isAlive: () -> Boolean): ReadyOutcome {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (true) {
-      if (serverReady) return true
-      if (!connected || !isAlive()) return false
-      if (System.currentTimeMillis() >= deadline) return false
+      if (serverReady) return ReadyOutcome.Ready
+      if (!isAlive()) return ReadyOutcome.Died
+      if (!connected) return ReadyOutcome.Disconnected
+      if (System.currentTimeMillis() >= deadline) return ReadyOutcome.TimedOut
       Thread.sleep(AWAIT_POLL_INTERVAL_MS)
     }
   }
+
+  /** [awaitReady] flattened to the boolean the readiness contract is written in. */
+  fun awaitServerReady(timeoutMs: Long, isAlive: () -> Boolean): Boolean =
+      awaitReady(timeoutMs, isAlive) == ReadyOutcome.Ready
 
   /**
    * Drops any stale `saveComplete` still queued from an earlier save. Called before requesting a

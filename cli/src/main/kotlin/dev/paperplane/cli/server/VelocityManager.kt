@@ -103,7 +103,7 @@ open class VelocityManager(private val proxyDir: File, private val ui: TerminalU
 
   open fun start(velocityJar: File, javaBin: String = "java") {
     // Same port ownership as the Paper backends' cleanupStale: a leftover process squatting the
-    // proxy port would make Velocity's bind fail while the port-poll in waitForReady happily
+    // proxy port would make Velocity's bind fail while the port-poll in awaitReady happily
     // reaches the squatter and reports a proxy that isn't there.
     proxyPort?.let { killProcessOnPort(it) }
     val cmd =
@@ -154,19 +154,54 @@ open class VelocityManager(private val proxyDir: File, private val ui: TerminalU
 
   open fun isRunning(): Boolean = process?.isAlive == true
 
-  open fun waitForReady(port: Int = PaperServerManager.DEFAULT_PORT): Boolean {
-    val proc = process ?: return false
+  /**
+   * How a proxy readiness wait ended. The proxy has no companion — readiness is a port poll — so
+   * there are fewer states than [PaperServerManager.ReadinessOutcome], but the same reason to name
+   * them: "Proxy failed to start" alone leaves the user unable to tell a Velocity that crashed on
+   * its config from one that is merely slow. [description] is written to be read as-is.
+   */
+  sealed class ProxyReadiness(override val description: String) : Readiness {
+    override val isReady: Boolean
+      get() = this is Ready
+
+    override fun toString(): String = description
+
+    /** The proxy accepted a connection on its port. */
+    object Ready : ProxyReadiness("the proxy is accepting connections")
+
+    /** [awaitReady] was called before [start]; there is no process to wait on. */
+    object NotStarted : ProxyReadiness("no proxy process has been started")
+
+    /** The JVM exited before the port ever opened — see the proxy log above. */
+    object Died : ProxyReadiness("the Velocity process exited before it bound its port")
+
+    /** The process stayed up but never opened the port. */
+    object TimedOut :
+        ProxyReadiness("the Velocity process never bound its port before the readiness timeout")
+  }
+
+  /**
+   * Waits up to [timeoutMs] for the proxy to accept connections on [port], polling until it does or
+   * the process exits. Renders nothing — the caller owns how the failure looks, the same division
+   * as [PaperServerManager.awaitReady]. [timeoutMs] is a parameter only so the timeout branch is
+   * reachable in a test without waiting out the production budget; production always uses the
+   * default.
+   */
+  open fun awaitReady(
+      port: Int = PaperServerManager.DEFAULT_PORT,
+      timeoutMs: Long = READY_TIMEOUT_MS,
+  ): ProxyReadiness {
+    val proc = process ?: return ProxyReadiness.NotStarted
     val startTime = System.currentTimeMillis()
-    val timeout = READY_TIMEOUT_MS
-    while (proc.isAlive && System.currentTimeMillis() - startTime < timeout) {
+    while (proc.isAlive && System.currentTimeMillis() - startTime < timeoutMs) {
       try {
         java.net.Socket(java.net.InetAddress.getLoopbackAddress(), port).close()
-        return true
+        return ProxyReadiness.Ready
       } catch (_: Exception) {
         Thread.sleep(READY_POLL_INTERVAL_MS)
       }
     }
-    return false
+    return if (proc.isAlive) ProxyReadiness.TimedOut else ProxyReadiness.Died
   }
 
   private fun copyTransferPlugin() {

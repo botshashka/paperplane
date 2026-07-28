@@ -1,9 +1,12 @@
 package dev.paperplane.cli.devserver
 
 import dev.paperplane.cli.server.CompanionIpc
+import java.io.File
+import java.util.UUID
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -20,6 +23,9 @@ class WorldRefreshFlowTest {
     val warmupRequests = mutableListOf<WorldWarmupRequest>()
     var sendResult = true
     var answer: (String) -> WorldWaitResult = { WorldWaitResult.TimedOut }
+    var paths: ServerWorldPaths? = null
+
+    override fun worldPaths(): ServerWorldPaths? = paths
 
     override fun sendWorldRefresh(request: WorldRefreshRequest): Boolean {
       refreshRequests += request
@@ -35,7 +41,12 @@ class WorldRefreshFlowTest {
         answer(expectedRequestId)
   }
 
-  private fun okReport(id: String, op: WorldOp, worldName: String = "devworld") =
+  private fun okReport(
+      id: String,
+      op: WorldOp,
+      worldName: String = "devworld",
+      worldUuid: String? = WORLD_UUID.toString(),
+  ) =
       WorldWaitResult.Answered(
           WorldReport(
               requestId = id,
@@ -43,8 +54,59 @@ class WorldRefreshFlowTest {
               op = op,
               worldName = worldName,
               durationMs = 61,
+              worldUuid = worldUuid,
           )
       )
+
+  // ── world paths ─────────────────────────────────────────────────────
+
+  @Test
+  fun `world paths pass through from the connection, and resolve a world's directory`() {
+    val ipc = ScriptedIpc()
+    ipc.paths = ServerWorldPaths(File("/srv/root"), File("/srv/root/world"))
+
+    val paths = checkNotNull(WorldRefreshFlow(ipc).worldPaths())
+
+    assertEquals(File("/srv/root/devworld"), paths.directoryOf("devworld"))
+  }
+
+  @Test
+  fun `world paths are absent when the connection reported none`() {
+    assertNull(WorldRefreshFlow(ScriptedIpc()).worldPaths())
+  }
+
+  // ── world identity ──────────────────────────────────────────────────
+
+  @Test
+  fun `the refreshed world carries the identity the companion reported`() {
+    val ipc = ScriptedIpc()
+    ipc.answer = { id -> okReport(id, WorldOp.REFRESH) }
+
+    val ok =
+        assertInstanceOf(
+            WorldRefreshFlow.RefreshResult.Ok::class.java,
+            WorldRefreshFlow(ipc).refresh("devworld"),
+        )
+
+    assertEquals(WORLD_UUID, ok.world.uuid)
+  }
+
+  @Test
+  fun `an absent or unparseable identity leaves the refresh successful, just without one`() {
+    for (reported in listOf(null, "not-a-uuid")) {
+      val ipc = ScriptedIpc()
+      ipc.answer = { id -> okReport(id, WorldOp.REFRESH, worldUuid = reported) }
+
+      val ok =
+          assertInstanceOf(
+              WorldRefreshFlow.RefreshResult.Ok::class.java,
+              WorldRefreshFlow(ipc).refresh("devworld"),
+              "a missing extra must not fail the world load; reported: $reported",
+          )
+
+      assertNull(ok.world.uuid)
+    }
+  }
 
   // ── refresh ─────────────────────────────────────────────────────────
 
@@ -170,5 +232,9 @@ class WorldRefreshFlowTest {
     ipc.sendResult = false
     ipc.answer = { error("must not wait for an answer that can never come") }
     assertEquals(WorldRefreshFlow.WarmupResult.ServerExited, WorldRefreshFlow(ipc).warmUp())
+  }
+
+  private companion object {
+    val WORLD_UUID: UUID = UUID.fromString("8a7f096a-4e55-4f5e-8dd7-97592efbfd8f")
   }
 }

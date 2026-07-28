@@ -42,6 +42,18 @@ class PaperServerManagerSocketTest {
     )
   }
 
+  /**
+   * [PaperServerManager.awaitReady] reduced to "did it come up", for the setup steps here that only
+   * need a live connection before testing something else.
+   *
+   * Production deliberately has no such helper: every real caller renders the outcome's cause under
+   * "Server failed to start", so collapsing it to a Boolean there would throw away the message. In
+   * a test the failing outcome is what the assertion prints, so nothing is lost.
+   */
+  private fun assertReady(manager: PaperServerManager, context: String = "must become ready") {
+    assertEquals(PaperServerManager.ReadinessOutcome.Ready, manager.awaitReady(), context)
+  }
+
   // ── protocol-log wiring (dev.protocol-log → live tee) ───────────────
 
   @Test
@@ -55,7 +67,7 @@ class PaperServerManagerSocketTest {
               companion.sendReady()
             }
             .start()
-        assertTrue(manager.waitForReady())
+        assertReady(manager)
       }
     }
     val log = File(manager.serverDir, ".paperplane/protocol-log.ndjson")
@@ -79,7 +91,7 @@ class PaperServerManagerSocketTest {
               companion.sendReady()
             }
             .start()
-        assertTrue(manager.waitForReady())
+        assertReady(manager)
       }
     }
     assertFalse(
@@ -127,7 +139,7 @@ class PaperServerManagerSocketTest {
               companion.sendReady()
             }
             .start()
-        assertTrue(manager.waitForReady(), "connection + ready event must succeed")
+        assertReady(manager, "connection + ready event must succeed")
 
         // Answer the incoming `saving` status with a saveComplete event.
         Thread {
@@ -151,7 +163,7 @@ class PaperServerManagerSocketTest {
     manager.serverDir.mkdirs()
     FakeCompanionSocket(manager.serverDir, serverReadyOnWelcome = true).start().use { _ ->
       withSleeperProcess(manager) {
-        assertTrue(manager.waitForReady(), "welcome snapshot alone must satisfy readiness")
+        assertReady(manager, "welcome snapshot alone must satisfy readiness")
         assertEquals(
             PaperServerManager.SaveOutcome.TimedOut,
             manager.saveWorld(timeoutMs = 300),
@@ -182,7 +194,7 @@ class PaperServerManagerSocketTest {
               companion.sendReady()
             }
             .start()
-        assertTrue(manager.waitForReady())
+        assertReady(manager)
 
         companion.send("""{"type":"report","requestId":"r1","status":"ok"}""")
         assertInstanceOf(LoadWaitResult.Ok::class.java, manager.ipc.awaitLoadReport("r1", 5_000))
@@ -198,18 +210,13 @@ class PaperServerManagerSocketTest {
     assertEquals(LoadWaitResult.ServerExited, socketLoadResultWaiter().await(manager, "r1", 300))
   }
 
-  // ── waitForReady ────────────────────────────────────────────────────
-  // waitForReady = dial the companion socket + await the explicit `ready` event. The two are
-  // deliberately separate signals: a completed connection only proves the companion enabled.
+  // ── The ready wait ──────────────────────────────────────────────────
+  // awaitReady = dial the companion socket + await the explicit `ready` event. The two are
+  // deliberately separate signals: a completed connection only proves the companion enabled. These
+  // cover the mechanism; the section further down covers which outcome each failure reports.
 
   @Test
-  fun `waitForReady returns false when not started`() {
-    val manager = createManager()
-    assertFalse(manager.waitForReady())
-  }
-
-  @Test
-  fun `waitForReady connects to the companion socket and awaits the streamed ready event`() {
+  fun `awaitReady connects to the companion socket and awaits the streamed ready event`() {
     val manager = createManager()
     manager.serverDir.mkdirs()
     FakeCompanionSocket(manager.serverDir).start().use { companion ->
@@ -221,24 +228,24 @@ class PaperServerManagerSocketTest {
             }
             .start()
 
-        assertTrue(manager.waitForReady())
+        assertReady(manager)
       }
     }
   }
 
   @Test
-  fun `waitForReady is satisfied by the welcome snapshot when the server was already ready`() {
+  fun `awaitReady is satisfied by the welcome snapshot when the server was already ready`() {
     // The reconnect case: ServerLoadEvent fired before the CLI connected, so no ready event will
     // ever stream — the welcome's serverReady snapshot must carry the signal.
     val manager = createManager()
     manager.serverDir.mkdirs()
     FakeCompanionSocket(manager.serverDir, serverReadyOnWelcome = true).start().use { _ ->
-      withSleeperProcess(manager) { assertTrue(manager.waitForReady()) }
+      withSleeperProcess(manager) { assertReady(manager) }
     }
   }
 
   @Test
-  fun `an established connection alone does not satisfy waitForReady`() {
+  fun `an established connection alone does not satisfy awaitReady`() {
     // Gate-1 finding: connect-level probes false-pass. Readiness must be the explicit event.
     val manager = createManager()
     manager.serverDir.mkdirs()
@@ -251,8 +258,8 @@ class PaperServerManagerSocketTest {
             }
             .start()
 
-        val result = AtomicReference<Boolean>()
-        val waiter = Thread { result.set(manager.waitForReady()) }
+        val result = AtomicReference<PaperServerManager.ReadinessOutcome>()
+        val waiter = Thread { result.set(manager.awaitReady()) }
         waiter.start()
 
         assertTrue(connected.await(5, TimeUnit.SECONDS))
@@ -262,43 +269,56 @@ class PaperServerManagerSocketTest {
 
         companion.sendReady()
         waiter.join(5_000)
-        assertEquals(true, result.get())
+        assertEquals(PaperServerManager.ReadinessOutcome.Ready, result.get())
       }
     }
   }
 
   @Test
-  fun `waitForReady surfaces companion-error during the dial and returns false`() {
+  fun `awaitReady carries companion-error out of the dial as CompanionFailed`() {
     val manager = createManager()
     val errorFile = PaperServerManager.companionErrorFlag(manager.serverDir)
 
-    dialUntilErrorPublished(manager, errorFile, "Unsupported Paper version (Paper 1.18)\n")
+    val failed =
+        dialUntilErrorPublished(manager, errorFile, "Unsupported Paper version (Paper 1.18)\n")
 
     // The publish returned before this assert, so the flag was definitely on disk: its absence can
     // only mean the dial consumed it, never that the test failed to produce it.
     assertFalse(errorFile.exists(), "companion-error flag must be consumed (deleted)")
+    // The read deletes the file, so the outcome is now the only copy of the companion's own
+    // sentence. It has to survive here, because this is where every consumer gets it from: the
+    // caller renders it under "Server failed to start" (see the mode render tests) and the E2E
+    // asserts on it with no terminal to inspect.
+    assertEquals("Unsupported Paper version (Paper 1.18)", failed.message)
     assertTrue(
-        terminal.raw.contains("Unsupported Paper version (Paper 1.18)"),
-        "the companion's error message must be surfaced to the user, got: ${terminal.raw}",
+        failed.description.contains("Unsupported Paper version (Paper 1.18)"),
+        "the description is what the caller prints, got: ${failed.description}",
+    )
+    // The manager itself renders nothing: printing here AND at the call site is how the companion's
+    // message ends up on screen twice.
+    assertFalse(
+        terminal.raw.contains("Unsupported Paper version"),
+        "the dial must leave rendering to the caller, got: ${terminal.raw}",
     )
   }
 
   @Test
-  fun `waitForReady shows a fallback message when companion-error is empty`() {
+  fun `awaitReady falls back to a generic message when companion-error is empty`() {
     val manager = createManager()
     val errorFile = PaperServerManager.companionErrorFlag(manager.serverDir)
 
-    dialUntilErrorPublished(manager, errorFile, "   ")
+    val failed = dialUntilErrorPublished(manager, errorFile, "   ")
 
     assertFalse(errorFile.exists(), "even a blank flag must be consumed, not left to re-trigger")
-    assertTrue(
-        terminal.raw.contains("PaperPlane companion failed to start"),
-        "an empty error flag must still surface a fallback message, got: ${terminal.raw}",
+    assertEquals(
+        "PaperPlane companion failed to start.",
+        failed.message,
+        "the outcome must carry the fallback too, never an empty message",
     )
   }
 
   @Test
-  fun `waitForReady keeps polling an unreadable companion-error instead of consuming it`() {
+  fun `awaitReady keeps polling an unreadable companion-error instead of consuming it`() {
     // The last way the real cause could still be lost: if the read fails transiently, consuming the
     // flag anyway would report the generic fallback and delete the evidence. A directory standing
     // in
@@ -309,8 +329,8 @@ class PaperServerManagerSocketTest {
     File(errorFile, "unreadable").writeText("x")
 
     withSleeperProcess(manager) {
-      val result = AtomicReference<Boolean>()
-      val waiter = Thread { result.set(manager.waitForReady()) }
+      val result = AtomicReference<PaperServerManager.ReadinessOutcome>()
+      val waiter = Thread { result.set(manager.awaitReady()) }
       waiter.start()
 
       waiter.join(300)
@@ -323,17 +343,23 @@ class PaperServerManagerSocketTest {
 
       waiter.join(10_000)
       assertFalse(waiter.isAlive, "a published companion-error must end the dial promptly")
-      assertEquals(false, result.get())
-      assertTrue(
-          terminal.raw.contains("Unsupported Paper version (Paper 1.18)"),
-          "the real cause must survive an earlier unreadable poll, got: ${terminal.raw}",
+      val failed =
+          assertInstanceOf(
+              PaperServerManager.ReadinessOutcome.CompanionFailed::class.java,
+              result.get(),
+          )
+      assertEquals(
+          "Unsupported Paper version (Paper 1.18)",
+          failed.message,
+          "the real cause must survive an earlier unreadable poll",
       )
     }
   }
 
   /**
-   * Drives [PaperServerManager.waitForReady] with no companion socket, publishing [message] as the
-   * bootstrap flag once the dial is under way, and asserts the dial ends by failing. Leaves the
+   * Drives [PaperServerManager.awaitReady] with no companion socket, publishing [message] as the
+   * bootstrap flag once the dial is under way, and asserts the dial ends in
+   * [PaperServerManager.ReadinessOutcome.CompanionFailed], which it returns. Leaves the
    * message-specific assertions to the caller.
    *
    * The publish is ordered after the dial has started rather than racing it with a fixed sleep:
@@ -344,10 +370,10 @@ class PaperServerManagerSocketTest {
       manager: PaperServerManager,
       errorFile: File,
       message: String,
-  ) {
+  ): PaperServerManager.ReadinessOutcome.CompanionFailed {
+    val result = AtomicReference<PaperServerManager.ReadinessOutcome>()
     withSleeperProcess(manager) {
-      val result = AtomicReference<Boolean>()
-      val waiter = Thread { result.set(manager.waitForReady()) }
+      val waiter = Thread { result.set(manager.awaitReady()) }
       waiter.start()
 
       waiter.join(200)
@@ -357,28 +383,150 @@ class PaperServerManagerSocketTest {
 
       waiter.join(10_000)
       assertFalse(waiter.isAlive, "a published companion-error must end the dial promptly")
-      assertEquals(false, result.get(), "companion-error must make waitForReady fail")
+    }
+    return assertInstanceOf(
+        PaperServerManager.ReadinessOutcome.CompanionFailed::class.java,
+        result.get(),
+        "companion-error must make the readiness wait fail as CompanionFailed",
+    )
+  }
+
+  // ── awaitReady: naming the failure ──────────────────────────────────
+  // "Server failed to start" alone collapses every way readiness can fail into one line, and the
+  // run that could tell them apart (a real Paper server in a temp directory) is gone by the time
+  // anyone reads it. awaitReady names the state instead, and the modes print its description as the
+  // cause — every branch is pinned here, because this is the only place they can be produced on
+  // demand.
+
+  @Test
+  fun `awaitReady reports NotStarted when there is no process`() {
+    assertEquals(PaperServerManager.ReadinessOutcome.NotStarted, createManager().awaitReady(300))
+  }
+
+  @Test
+  fun `awaitReady reports Ready on the streamed ready event`() {
+    val manager = createManager()
+    manager.serverDir.mkdirs()
+    FakeCompanionSocket(manager.serverDir).start().use { companion ->
+      withSleeperProcess(manager) {
+        Thread {
+              companion.awaitConnection()
+              companion.sendReady()
+            }
+            .start()
+        assertEquals(PaperServerManager.ReadinessOutcome.Ready, manager.awaitReady(10_000))
+      }
     }
   }
 
   @Test
-  fun `waitForReady returns false when the server process dies before the companion publishes`() {
+  fun `awaitReady reports DialTimedOut when the companion never publishes a socket`() {
+    // The live-process, no-socket case: the companion never enabled, and it did not say why.
     val manager = createManager()
     manager.serverDir.mkdirs()
-    // A process that exits immediately: java with a nonexistent jar.
-    val javaBin = File(File(System.getProperty("java.home"), "bin"), "java").absolutePath
-    manager.start(
-        File(tempDir, "missing.jar"),
-        LaunchSpec(javaBin, isJbr = false, jvmArgs = emptyList(), attachAgent = false),
-    )
-    val deadline = System.currentTimeMillis() + 30_000
-    while (manager.isRunning()) {
-      if (System.currentTimeMillis() > deadline) throw AssertionError("process never exited")
-      Thread.sleep(50)
+    withSleeperProcess(manager) {
+      assertEquals(PaperServerManager.ReadinessOutcome.DialTimedOut, manager.awaitReady(400))
     }
+  }
+
+  @Test
+  fun `awaitReady reports DiedWhileDialing when the process exits before publishing`() {
+    val manager = createManager()
+    manager.serverDir.mkdirs()
+    startAndAwaitExit(manager)
+
+    assertEquals(PaperServerManager.ReadinessOutcome.DiedWhileDialing, manager.awaitReady())
+  }
+
+  @Test
+  fun `awaitReady reports ReadyTimedOut when a connected companion never says ready`() {
+    // Distinct from DialTimedOut in what it tells you to look at: the companion is up and talking,
+    // so the server itself is still booting (or wedged) — not a companion that failed to enable.
+    val manager = createManager()
+    manager.serverDir.mkdirs()
+    FakeCompanionSocket(manager.serverDir).start().use { _ ->
+      withSleeperProcess(manager) {
+        assertEquals(PaperServerManager.ReadinessOutcome.ReadyTimedOut, manager.awaitReady(1_000))
+      }
+    }
+  }
+
+  @Test
+  fun `awaitReady reports DisconnectedBeforeReady when the socket drops mid-wait`() {
+    val manager = createManager()
+    manager.serverDir.mkdirs()
+    FakeCompanionSocket(manager.serverDir).start().use { companion ->
+      withSleeperProcess(manager) {
+        Thread {
+              companion.awaitConnection()
+              companion.dropConnection()
+            }
+            .start()
+        // The process outlives the socket here, which is what makes this distinguishable from
+        // DiedBeforeReady: the companion died, the JVM did not.
+        assertEquals(
+            PaperServerManager.ReadinessOutcome.DisconnectedBeforeReady,
+            manager.awaitReady(10_000),
+        )
+      }
+    }
+  }
+
+  @Test
+  fun `awaitReady reports DiedBeforeReady when the process exits after connecting`() {
+    val manager = createManager()
+    manager.serverDir.mkdirs()
+    FakeCompanionSocket(manager.serverDir).start().use { companion ->
+      withSleeperProcess(manager) { proc ->
+        Thread {
+              companion.awaitConnection()
+              proc.destroyForcibly()
+            }
+            .start()
+        // A dead process also drops its socket, so this must not report the drop: the exit is the
+        // cause and the drop is the symptom.
+        assertEquals(
+            PaperServerManager.ReadinessOutcome.DiedBeforeReady,
+            manager.awaitReady(10_000),
+        )
+      }
+    }
+  }
+
+  @Test
+  fun `every readiness outcome describes itself`() {
+    // The descriptions are what a failed E2E prints, so an empty or duplicated one is a defect in
+    // the diagnosis rather than a cosmetic slip.
+    val outcomes =
+        listOf(
+            PaperServerManager.ReadinessOutcome.Ready,
+            PaperServerManager.ReadinessOutcome.NotStarted,
+            PaperServerManager.ReadinessOutcome.CompanionFailed("boom"),
+            PaperServerManager.ReadinessOutcome.DiedWhileDialing,
+            PaperServerManager.ReadinessOutcome.DialTimedOut,
+            PaperServerManager.ReadinessOutcome.DiedBeforeReady,
+            PaperServerManager.ReadinessOutcome.DisconnectedBeforeReady,
+            PaperServerManager.ReadinessOutcome.ReadyTimedOut,
+        )
+    val descriptions = outcomes.map { it.description }
+    assertTrue(descriptions.none { it.isBlank() }, "got: $descriptions")
+    assertEquals(outcomes.size, descriptions.toSet().size, "outcomes must not share a description")
+    // toString is what an assertion message interpolates; an object identity there says nothing.
+    assertEquals(descriptions, outcomes.map { it.toString() })
+    assertTrue(
+        PaperServerManager.ReadinessOutcome.CompanionFailed("boom").description.contains("boom"),
+        "the companion's own message must survive into the description",
+    )
+  }
+
+  @Test
+  fun `awaitReady short-circuits when the server process dies before the companion publishes`() {
+    val manager = createManager()
+    manager.serverDir.mkdirs()
+    startAndAwaitExit(manager)
 
     val start = System.currentTimeMillis()
-    assertFalse(manager.waitForReady())
+    assertEquals(PaperServerManager.ReadinessOutcome.DiedWhileDialing, manager.awaitReady())
     assertTrue(
         System.currentTimeMillis() - start < 30_000,
         "a dead process must short-circuit the ready wait",
@@ -410,6 +558,23 @@ class PaperServerManagerSocketTest {
   }
 
   /**
+   * Starts a server process that exits immediately — java with a nonexistent jar — and returns once
+   * it is gone, so the wait under test faces a genuinely dead process rather than a racing one.
+   */
+  private fun startAndAwaitExit(manager: PaperServerManager) {
+    val javaBin = File(File(System.getProperty("java.home"), "bin"), "java").absolutePath
+    manager.start(
+        File(tempDir, "missing.jar"),
+        LaunchSpec(javaBin, isJbr = false, jvmArgs = emptyList(), attachAgent = false),
+    )
+    val deadline = System.currentTimeMillis() + 30_000
+    while (manager.isRunning()) {
+      if (System.currentTimeMillis() > deadline) throw AssertionError("process never exited")
+      Thread.sleep(50)
+    }
+  }
+
+  /**
    * Publishes the bootstrap flag atomically (temp sibling + rename), as the companion does. Writing
    * it with `writeText` would reintroduce the exact race these tests exist to pin:
    * `FileOutputStream` truncates before it writes, so the dial's poll can land on an
@@ -425,10 +590,11 @@ class PaperServerManagerSocketTest {
 
   /**
    * Runs [body] with a genuinely-alive child process installed as the manager's server process (via
-   * reflection — start() would spawn a real Paper JVM). Portable: the sleeper is a Java
-   * source-launcher one-liner, no POSIX `sleep` binary involved.
+   * reflection — start() would spawn a real Paper JVM), handing it that process so a test can kill
+   * it mid-wait. Portable: the sleeper is a Java source-launcher one-liner, no POSIX `sleep` binary
+   * involved.
    */
-  private fun withSleeperProcess(manager: PaperServerManager, body: () -> Unit) {
+  private fun withSleeperProcess(manager: PaperServerManager, body: (Process) -> Unit) {
     val sleeperSrc = File(tempDir, "Sleeper.java")
     if (!sleeperSrc.exists()) {
       sleeperSrc.writeText(
@@ -441,7 +607,7 @@ class PaperServerManagerSocketTest {
     processField.isAccessible = true
     processField.set(manager, proc)
     try {
-      body()
+      body(proc)
     } finally {
       proc.destroyForcibly()
     }

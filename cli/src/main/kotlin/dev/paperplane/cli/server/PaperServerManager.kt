@@ -30,7 +30,7 @@ open class PaperServerManager(
     /**
      * The flag the companion writes when it fails to enable — the one companion→CLI signal that
      * stays on disk, because a companion that failed to construct its socket endpoint has no
-     * connection to report over. Polled by [waitForReady]'s dial loop; cleared before each start.
+     * connection to report over. Polled by [awaitReady]'s dial loop; cleared before each start.
      */
     internal fun companionErrorFlag(serverDir: File): File =
         File(serverDir, ".paperplane/companion-error")
@@ -423,36 +423,108 @@ open class PaperServerManager(
   }
 
   /**
+   * How a readiness wait ended. Readiness has two stages — dial the companion socket, then await
+   * the explicit `ready` event — and each can fail in several ways that call for different fixes: a
+   * companion that refused to enable, a JVM Paper rejected, a server still booting past the
+   * deadline. A bare "not ready" collapses them into one indistinguishable answer, so [awaitReady]
+   * names the state instead and [description] is written to be read as-is in an error message.
+   */
+  sealed class ReadinessOutcome(override val description: String) : Readiness {
+    override val isReady: Boolean
+      get() = this is Ready
+
+    override fun toString(): String = description
+
+    /** The companion reported the server finished startup. */
+    object Ready : ReadinessOutcome("the server reported ready")
+
+    /** [awaitReady] was called before [start]; there is no process to wait on. */
+    object NotStarted : ReadinessOutcome("no server process has been started")
+
+    /** The companion published a bootstrap failure instead of a socket. */
+    class CompanionFailed(val message: String) :
+        ReadinessOutcome("the companion failed to enable: $message")
+
+    /** The JVM exited before the companion ever published its socket — see the server log. */
+    object DiedWhileDialing :
+        ReadinessOutcome("the server process exited before the companion published its socket")
+
+    /** No socket, no bootstrap error, no exit: the companion never enabled at all. */
+    object DialTimedOut :
+        ReadinessOutcome(
+            "the companion never published its socket before the readiness timeout " +
+                "(the process was still alive)"
+        )
+
+    /** The companion connected, then the JVM died before startup finished. */
+    object DiedBeforeReady :
+        ReadinessOutcome("the server process exited after the companion connected, before ready")
+
+    /** The companion connected, then its socket dropped while the process kept running. */
+    object DisconnectedBeforeReady :
+        ReadinessOutcome("the companion connection dropped before the server reported ready")
+
+    /** The companion connected and stayed up, but startup never finished in time. */
+    object ReadyTimedOut :
+        ReadinessOutcome(
+            "the companion connected but never reported ready before the readiness timeout"
+        )
+  }
+
+  /**
    * Waits for the server to be player-ready: dials the companion socket (discovery via the
    * handshake file), then awaits the companion's explicit `ready` event. The two signals are
    * deliberately separate — an established connection proves the companion enabled, and only the
    * streamed event proves the server finished startup. A companion bootstrap failure (the
    * `companion-error` file) is surfaced and aborts immediately rather than waiting out the timeout.
+   *
+   * Returns which of the [ReadinessOutcome] states the wait ended in, and renders nothing itself —
+   * the caller owns how a readiness failure looks, so the cause is printed once, under whichever
+   * headline that call site uses ("Server failed to start", "Standby server failed to start", ...).
+   * [timeoutMs] bounds both stages together, as the production timeout always has.
    */
-  open fun waitForReady(): Boolean {
-    val proc = process ?: return false
-    // start() creates the client for real runs; the lazy fallback keeps waitForReady drivable
-    // in tests that install a process without going through start().
+  open fun awaitReady(timeoutMs: Long = SERVER_READY_TIMEOUT_MS): ReadinessOutcome {
+    val proc = process ?: return ReadinessOutcome.NotStarted
+    // start() creates the client for real runs; the lazy fallback keeps the wait drivable in tests
+    // that install a process without going through start().
     val client = companion ?: newCompanionClient().also { companion = it }
     val start = System.currentTimeMillis()
-    val outcome =
+    val dialed =
         client.connect(
-            SERVER_READY_TIMEOUT_MS,
+            timeoutMs,
             isAlive = { proc.isAlive },
             companionError = { consumeCompanionError() },
         )
-    when (outcome) {
-      is CompanionClient.ConnectOutcome.CompanionFailed -> {
-        ui.error(outcome.message.ifEmpty { "PaperPlane companion failed to start." })
-        return false
-      }
-      CompanionClient.ConnectOutcome.Died,
-      CompanionClient.ConnectOutcome.TimedOut -> return false
-      CompanionClient.ConnectOutcome.Connected -> {}
+    dialFailure(dialed)?.let {
+      return it
     }
-    val remaining = SERVER_READY_TIMEOUT_MS - (System.currentTimeMillis() - start)
-    return client.awaitServerReady(remaining.coerceAtLeast(0), isAlive = { proc.isAlive })
+    val remaining = timeoutMs - (System.currentTimeMillis() - start)
+    return when (client.awaitReady(remaining.coerceAtLeast(0), isAlive = { proc.isAlive })) {
+      CompanionClient.ReadyOutcome.Ready -> ReadinessOutcome.Ready
+      CompanionClient.ReadyOutcome.Died -> ReadinessOutcome.DiedBeforeReady
+      CompanionClient.ReadyOutcome.Disconnected -> ReadinessOutcome.DisconnectedBeforeReady
+      CompanionClient.ReadyOutcome.TimedOut -> ReadinessOutcome.ReadyTimedOut
+    }
   }
+
+  /**
+   * Maps a dial that never connected to its outcome. Null when the dial connected and the readiness
+   * wait should proceed.
+   *
+   * The companion's own message is carried out in [ReadinessOutcome.CompanionFailed] rather than
+   * printed here: the flag file is deleted by the read, so this is the only copy, and printing it
+   * here as well would render it twice once the caller prints the outcome's description.
+   */
+  private fun dialFailure(outcome: CompanionClient.ConnectOutcome): ReadinessOutcome? =
+      when (outcome) {
+        is CompanionClient.ConnectOutcome.CompanionFailed ->
+            ReadinessOutcome.CompanionFailed(
+                outcome.message.ifEmpty { "PaperPlane companion failed to start." }
+            )
+        CompanionClient.ConnectOutcome.Died -> ReadinessOutcome.DiedWhileDialing
+        CompanionClient.ConnectOutcome.TimedOut -> ReadinessOutcome.DialTimedOut
+        CompanionClient.ConnectOutcome.Connected -> null
+      }
 
   /**
    * Reads-and-clears the companion's bootstrap failure message, or null when none exists.

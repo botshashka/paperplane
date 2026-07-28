@@ -6,16 +6,18 @@ import dev.paperplane.cli.devserver.WorldOp
 import dev.paperplane.cli.devserver.WorldOpStatus
 import dev.paperplane.cli.devserver.WorldRefreshRequest
 import dev.paperplane.cli.devserver.WorldWarmupRequest
+import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
- * Replays the world-refresh session REALLY captured from `WorldRefreshE2ETest` against Paper
- * 1.21.11 — `fixtures/protocol-log-world-refresh.ndjson` (flushed save, warmup, two refreshes, one
- * failed refresh) — through the CLI's codec.
+ * Replays the world-refresh session REALLY captured from `WorldRefreshE2ETest` against Paper 26.1.2
+ * — `fixtures/protocol-log-world-refresh.ndjson` (flushed save, warmup, two refreshes of one world,
+ * a refresh of a second clone, one failed refresh) — through the CLI's codec.
  *
  * This is the golden source of truth for the world-message wire shapes (per the repo's
  * captured-real-fixtures standard). Re-capture by running `PPL_E2E=1 ./gradlew :cli:test --tests
@@ -47,25 +49,44 @@ class WorldRefreshReplayTest {
 
     // The session's semantic arc: welcome, explicit readiness, the flushed save's completion,
     // then the world reports — warmup ok, refresh ok twice, refresh failed (never-synced world).
-    assertInstanceOf(CompanionEvent.Welcome::class.java, events.first())
+    val welcome = assertInstanceOf(CompanionEvent.Welcome::class.java, events.first())
+    // Paper 26.x keeps every Bukkit world inside the primary level; the CLI only knows that
+    // because the welcome says so, and this is the captured proof that it does.
+    val paths = checkNotNull(welcome.worldPaths) { "the real welcome must carry world paths" }
+    // Compared with separators normalised: the fixture's paths were captured on a POSIX server,
+    // and File turns them into backslashes wherever this suite runs. The shape is the assertion,
+    // not the separator the runner happens to use.
+    assertTrue(
+        paths.worldRoot.path
+            .replace(File.separatorChar, '/')
+            .endsWith("world/dimensions/minecraft"),
+        "26.x world root: ${paths.worldRoot}",
+    )
+    assertEquals(paths.directoryOf("overworld"), paths.primaryWorldDir)
     assertEquals(CompanionEvent.Ready, events[1])
     assertEquals(CompanionEvent.SaveComplete, events[2], "the flushed save must have confirmed")
 
     val reports = events.filterIsInstance<CompanionEvent.WorldOpReport>().map { it.report }
-    assertEquals(4, reports.size)
+    assertEquals(5, reports.size)
     assertEquals(
-        listOf(WorldOp.WARMUP, WorldOp.REFRESH, WorldOp.REFRESH, WorldOp.REFRESH),
+        listOf(WorldOp.WARMUP, WorldOp.REFRESH, WorldOp.REFRESH, WorldOp.REFRESH, WorldOp.REFRESH),
         reports.map { it.op },
     )
     assertEquals(
-        listOf(WorldOpStatus.OK, WorldOpStatus.OK, WorldOpStatus.OK, WorldOpStatus.FAILED),
+        listOf(
+            WorldOpStatus.OK,
+            WorldOpStatus.OK,
+            WorldOpStatus.OK,
+            WorldOpStatus.OK,
+            WorldOpStatus.FAILED,
+        ),
         reports.map { it.status },
     )
     assertTrue(reports.all { it.requestId.isNotEmpty() })
     // A real server distinguishes the first load from the reload that unloaded it. Anything else
     // here means the refresh silently no-op'd on the second request.
     assertEquals(
-        listOf(false, false, true, false),
+        listOf(false, false, true, false, false),
         reports.map { it.reloaded },
         "warmup loads, the first refresh loads, only the repeat refresh reloads",
     )
@@ -74,8 +95,22 @@ class WorldRefreshReplayTest {
     assertEquals("paperplane_warmup", warmup.worldName)
     assertTrue(warmup.durationMs > 0, "the real warmup did real work")
 
+    // The identities a real Paper 26.x server handed back. The two refreshes of one world share a
+    // UUID (a refresh keeps the world's identity) while the second clone of the SAME source world
+    // gets its own — the on-the-wire evidence that the cloned-identity collision was resolved.
+    assertEquals(
+        reports[1].worldUuid,
+        reports[2].worldUuid,
+        "refreshing a world must not change its identity",
+    )
+    assertNotEquals(
+        reports[2].worldUuid,
+        reports[3].worldUuid,
+        "two clones of one live world must not come up sharing its identity",
+    )
+
     assertTrue(reports[1].worldName == "devworld" && reports[2].worldName == "devworld")
-    val failed = reports[3]
+    val failed = reports[4]
     assertEquals("never_synced", failed.worldName)
     assertTrue(
         failed.message!!.contains("world sync must complete"),
@@ -96,9 +131,12 @@ class WorldRefreshReplayTest {
     )
 
     val refreshes = sends.filter { it.get("type")?.asString == "worldRefresh" }
-    assertEquals(3, refreshes.size)
+    assertEquals(4, refreshes.size)
     val requests = refreshes.map { gson.fromJson(it, WorldRefreshRequest::class.java) }
     assertTrue(requests.all { it.requestId.isNotEmpty() })
-    assertEquals(listOf("devworld", "devworld", "never_synced"), requests.map { it.worldName })
+    assertEquals(
+        listOf("devworld", "devworld", "devworld2", "never_synced"),
+        requests.map { it.worldName },
+    )
   }
 }

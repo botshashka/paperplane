@@ -1,5 +1,6 @@
 package dev.paperplane.cli.testing
 
+import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -32,6 +33,24 @@ class LocalHttpServer {
   var lastRequestUri: String = ""
     private set
 
+  /**
+   * Total requests served across all handlers — lets a test assert on how *many* round-trips a
+   * client made, not just what it asked for. Useful where the request count is itself the behaviour
+   * under test (lazy metadata resolution, caching).
+   */
+  @Volatile
+  var requestCount: Int = 0
+    private set
+
+  /**
+   * Request headers of the most recent request any handler served, lower-cased keys. Some
+   * repositories (Maven Central among them) throttle or reject the default Java User-Agent, so "did
+   * the client send the header it is supposed to" is behaviour, not decoration.
+   */
+  @Volatile
+  var lastRequestHeaders: Map<String, List<String>> = emptyMap()
+    private set
+
   init {
     server.start()
     baseUrl = "http://localhost:${server.address.port}"
@@ -41,7 +60,7 @@ class LocalHttpServer {
   fun serveText(path: String, body: String) {
     val bytes = body.toByteArray()
     server.createContext(path) { exchange ->
-      lastRequestUri = exchange.requestURI.toString()
+      record(exchange)
       exchange.sendResponseHeaders(200, bytes.size.toLong())
       exchange.responseBody.use { it.write(bytes) }
     }
@@ -50,7 +69,7 @@ class LocalHttpServer {
   /** Serves raw [bytes] (HTTP 200) at [path]. */
   fun serveBytes(path: String, bytes: ByteArray) {
     server.createContext(path) { exchange ->
-      lastRequestUri = exchange.requestURI.toString()
+      record(exchange)
       exchange.sendResponseHeaders(200, bytes.size.toLong())
       exchange.responseBody.use { it.write(bytes) }
     }
@@ -59,7 +78,7 @@ class LocalHttpServer {
   /** Serves [status] with an empty body at [path] (for error-path tests). */
   fun serveStatus(path: String, status: Int) {
     server.createContext(path) { exchange ->
-      lastRequestUri = exchange.requestURI.toString()
+      record(exchange)
       exchange.sendResponseHeaders(status, -1)
     }
   }
@@ -74,6 +93,12 @@ class LocalHttpServer {
       exchange.sendResponseHeaders(200, declaredLength)
       exchange.responseBody.use { it.write(actual) }
     }
+  }
+
+  private fun record(exchange: HttpExchange) {
+    lastRequestUri = exchange.requestURI.toString()
+    lastRequestHeaders = exchange.requestHeaders.mapKeys { it.key.lowercase() }
+    requestCount++
   }
 
   fun stop() = server.stop(0)

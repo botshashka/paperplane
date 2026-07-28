@@ -56,6 +56,7 @@ class CompanionSocketServerTest {
             onWorldRefresh = { worldRefreshes += it },
             onWorldWarmup = { worldWarmups += it },
             capability = HostRedefineCapability.BODY_ONLY,
+            worldPaths = WORLD_PATHS,
         )
   }
 
@@ -161,6 +162,42 @@ class CompanionSocketServerTest {
     assertEquals(CompanionSocketServer.PROTOCOL_VERSION, welcome.get("protocolVersion").asInt)
     assertFalse(welcome.get("serverReady").asBoolean, "server not marked ready yet")
     assertEquals("body-only", welcome.get("capability").asString)
+    val paths = welcome.getAsJsonObject("worldPaths")
+    assertEquals(WORLD_PATHS.worldRoot, paths.get("worldRoot").asString)
+    assertEquals(WORLD_PATHS.primaryWorldDir, paths.get("primaryWorldDir").asString)
+  }
+
+  @Test
+  fun `a companion that could not read the world layout omits the paths rather than faking them`() {
+    val blind = CompanionSocketServer(Logger.getLogger("test"), onStatus = {}, onLoadRequest = {})
+    try {
+      blind.start(File(serverRoot, "blind").apply { mkdirs() })
+      val info =
+          gson.fromJson(
+              File(serverRoot, "blind/.paperplane/companion-socket.json").readText(),
+              JsonObject::class.java,
+          )
+      val socket = Socket()
+      socket.connect(
+          java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), info.get("port").asInt),
+          2_000,
+      )
+      socket.soTimeout = 5_000
+      openSockets += socket
+      val client = Client(socket)
+      client.send(
+          """{"type":"hello","token":"${info.get("token").asString}",""" +
+              """"protocolVersion":${CompanionSocketServer.PROTOCOL_VERSION}}"""
+      )
+      val welcome = gson.fromJson(client.readLine(), JsonObject::class.java)
+
+      assertFalse(
+          welcome.has("worldPaths"),
+          "an absent layout must read as absent, not as a plausible-looking guess",
+      )
+    } finally {
+      blind.close()
+    }
   }
 
   @Test
@@ -530,5 +567,14 @@ class CompanionSocketServerTest {
     assertEquals("welcome", welcome.get("type").asString)
     server.sendSaveComplete()
     assertNotNull(second.readLine(), "reconnected client must receive events")
+  }
+
+  private companion object {
+    /** A 26.x-shaped answer: worlds live inside the level, and the primary one is `overworld`. */
+    val WORLD_PATHS =
+        WorldPaths(
+            worldRoot = "/srv/world/dimensions/minecraft",
+            primaryWorldDir = "/srv/world/dimensions/minecraft/overworld",
+        )
   }
 }

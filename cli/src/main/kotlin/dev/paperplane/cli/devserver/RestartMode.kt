@@ -176,10 +176,10 @@ internal open class RestartMode(
 
     val serverStart = System.currentTimeMillis()
     serverManager.start(paperJar, session.launchSpec)
-    val ready = serverManager.waitForReady()
+    val readiness = serverManager.awaitReady()
     val serverDuration = session.formatDuration(System.currentTimeMillis() - serverStart)
 
-    return if (ready) {
+    return if (readiness.isReady) {
       session.ui.success("Server ready", serverDuration)
       val totalDuration = session.formatDuration(System.currentTimeMillis() - totalStart)
       session.ui.totalTime(totalDuration)
@@ -187,7 +187,7 @@ internal open class RestartMode(
       lane.confirmFullSwap(baseline)
       PhaseEnd.Watching
     } else {
-      session.ui.error("Server failed to start", serverDuration)
+      session.ui.readinessFailed("Server failed to start", serverDuration, readiness)
       baseline.reset()
       PhaseEnd.Waiting
     }

@@ -1,5 +1,6 @@
 package dev.paperplane.cli.server
 
+import com.google.gson.JsonSyntaxException
 import dev.paperplane.cli.testing.LocalHttpServer
 import dev.paperplane.cli.testing.readTestResource
 import java.io.File
@@ -9,6 +10,7 @@ import java.security.MessageDigest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -178,5 +180,135 @@ class FillClientTest {
     val out = FillClient(client, "Paper").downloadVerified(jar, nested, "paper-1.21.4.jar")
 
     assertTrue(out.exists())
+  }
+
+  // ── parseBuildChannel ─────────────────────────────────────────────
+
+  @Test
+  fun `parseBuildChannel reads the channel from a real builds-latest response`() {
+    // Golden: these are the captured payloads the resolver's stability rule depends on. Under the
+    // date-based scheme neither version string carries an -rc/-pre suffix, so the channel field is
+    // the only thing separating a release from a beta.
+    //
+    // The channels below are what these payloads said when captured, and that is the point — the
+    // fixtures pin the parser, not Paper's current state. 26.2 has since been promoted to STABLE
+    // in place, under the same version string, which is exactly why nothing may infer a channel
+    // from a version number.
+    assertEquals(
+        ReleaseChannel.STABLE,
+        fill().parseBuildChannel(readTestResource("/fill/paper-26.1.2-builds-latest.json")),
+    )
+    assertEquals(
+        ReleaseChannel.BETA,
+        fill().parseBuildChannel(readTestResource("/fill/paper-26.2-builds-latest.json")),
+    )
+  }
+
+  @Test
+  fun `parseBuildChannel degrades to UNKNOWN rather than throwing`() {
+    // A 200 that simply omits `channel`, and a channel name this build of PaperPlane predates.
+    // Neither should break resolution; both must stay out of "latest stable".
+    assertEquals(ReleaseChannel.UNKNOWN, fill().parseBuildChannel("""{"id":1}"""))
+    assertEquals(ReleaseChannel.UNKNOWN, fill().parseBuildChannel("""{"channel":"EXPERIMENTAL"}"""))
+    assertEquals(ReleaseChannel.UNKNOWN, fill().parseBuildChannel("""{"channel":null}"""))
+  }
+
+  // ── parseVersionDetail ────────────────────────────────────────────
+
+  @Test
+  fun `parseVersionDetail reads support and java floor from real responses`() {
+    val dateScheme = fill().parseVersionDetail(readTestResource("/fill/paper-26.1.2-version.json"))
+    assertEquals(25, dateScheme.minimumJava)
+    assertEquals(true, dateScheme.supported)
+
+    val legacy = fill().parseVersionDetail(readTestResource("/fill/paper-1.21.11-version.json"))
+    assertEquals(21, legacy.minimumJava)
+    assertEquals(false, legacy.supported)
+  }
+
+  @Test
+  fun `parseVersionDetail degrades each field independently`() {
+    // An absent `support` block must read as "not stated" (null), never as end-of-life — and it
+    // must not take the Java floor down with it.
+    val noSupport = fill().parseVersionDetail("""{"version":{"java":{"version":{"minimum":25}}}}""")
+    assertNull(noSupport.supported)
+    assertEquals(25, noSupport.minimumJava)
+
+    val noJava = fill().parseVersionDetail("""{"version":{"support":{"status":"SUPPORTED"}}}""")
+    assertEquals(true, noJava.supported)
+    assertNull(noJava.minimumJava)
+  }
+
+  @Test
+  fun `parseVersionDetail tolerates nulls and a missing id`() {
+    // `id` is not read by anything, so requiring it would discard a usable payload; JSON nulls
+    // must not be mistaken for objects.
+    val detail = fill().parseVersionDetail("""{"version":{"support":null,"java":null}}""")
+
+    assertNull(detail.supported)
+    assertNull(detail.minimumJava)
+  }
+
+  @Test
+  fun `parseVersionDetail survives every field arriving as the wrong kind`() {
+    // The guards exist because Gson's getAsJsonObject/asString/asInt throw on the wrong *kind*, not
+    // just on absence — and one unexpected field must not discard the whole response. The null
+    // cases above only ever exercise absence, so a guard rewritten as a plain cast still passes
+    // them.
+    val objectAsPrimitive = fill().parseVersionDetail("""{"version":"26.1.2"}""")
+    assertNull(objectAsPrimitive.supported)
+    assertNull(objectAsPrimitive.minimumJava)
+
+    val objectAsArray = fill().parseVersionDetail("""{"version":{"support":[],"java":[]}}""")
+    assertNull(objectAsArray.supported)
+    assertNull(objectAsArray.minimumJava)
+
+    val stringAsObject = fill().parseVersionDetail("""{"version":{"support":{"status":{}}}}""")
+    assertNull(stringAsObject.supported)
+
+    val intAsText =
+        fill().parseVersionDetail("""{"version":{"java":{"version":{"minimum":"twenty"}}}}""")
+    assertNull(intAsText.minimumJava)
+  }
+
+  @Test
+  fun `parseVersionDetail reports a status other than SUPPORTED as unsupported`() {
+    val detail = fill().parseVersionDetail("""{"version":{"support":{"status":"DEPRECATED"}}}""")
+
+    assertEquals(false, detail.supported)
+  }
+
+  @Test
+  fun `parseBuildChannel reads an alpha, and reads channel names case-insensitively`() {
+    // Every captured fixture spells the channel in upper case, so the ignoreCase in
+    // ReleaseChannel.parse is untested by them — and ALPHA is never produced at all.
+    assertEquals(ReleaseChannel.ALPHA, fill().parseBuildChannel("""{"channel":"ALPHA"}"""))
+    assertEquals(ReleaseChannel.STABLE, fill().parseBuildChannel("""{"channel":"stable"}"""))
+    assertEquals(ReleaseChannel.BETA, fill().parseBuildChannel("""{"channel":"Beta"}"""))
+  }
+
+  @Test
+  fun `a body that is not JSON at all throws rather than parsing as an empty response`() {
+    // What a captive portal or an intercepting proxy actually returns. JsonSyntaxException is not
+    // an IOException, so nothing in the resolver's `runCatching { ... }` chain would have caught it
+    // had these parsers been written to swallow only IO failures — this pins that they throw, and
+    // that the resolver's callers wrap them.
+    val html = "<!doctype html><html><body>Sign in to continue</body></html>"
+
+    assertThrows(JsonSyntaxException::class.java) { fill().parseVersionsMap(html) }
+    assertThrows(JsonSyntaxException::class.java) { fill().parseBuildChannel(html) }
+    assertThrows(JsonSyntaxException::class.java) { fill().parseVersionDetail(html) }
+  }
+
+  @Test
+  fun `get preserves the status code where fetch would only throw`() {
+    // The distinction MockBukkitCatalog is built on: a 404 is an authoritative "no such artifact",
+    // a 5xx says nothing at all.
+    http.serveStatus("/gone", 404)
+    http.serveStatus("/broken", 500)
+
+    assertEquals(404, fill().get("${http.baseUrl}/gone").statusCode())
+    assertEquals(500, fill().get("${http.baseUrl}/broken").statusCode())
+    assertThrows(IOException::class.java) { fill().fetch("${http.baseUrl}/gone") }
   }
 }
