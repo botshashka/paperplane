@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.DisabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
@@ -103,6 +104,17 @@ class WorldRefresherTest {
   private fun identityFile(kind: Kind, name: String) = layout(kind).identityFile(name)
 
   private fun warmupDir(kind: Kind) = File(worldRoot(kind), WorldRefresher.WARMUP_WORLD_NAME)
+
+  // ── detection off a live server ─────────────────────────────────────
+
+  @Test
+  fun `a server with no world loaded has no layout and no paths to report`() {
+    // Both production entry points read the layout off the primary world, so "no world yet" has to
+    // answer null rather than throw — this runs inside plugin enable, where a throw disables the
+    // companion and takes the whole dev loop with it.
+    assertNull(WorldLayout.detect(server))
+    assertNull(WorldPaths.detect(server))
+  }
 
   // ── refresh guards ──────────────────────────────────────────────────
 
@@ -248,6 +260,42 @@ class WorldRefresherTest {
 
     assertInstanceOf(WorldRefresher.Outcome.Ok::class.java, refresher(kind).refresh("devworld"))
     assertFalse(file.exists())
+  }
+
+  @ParameterizedTest
+  @EnumSource(Kind::class)
+  @DisabledOnOs(OS.WINDOWS) // read-only directories don't stop a delete there; see the comment
+  fun `a colliding identity that cannot be cleared fails the refresh instead of aliasing`(
+      kind: Kind
+  ) {
+    // The failure this guards is silent: on 26.x the server performs no uniqueness check, so
+    // loading anyway comes back a successful-looking Ok over a world that shares another world's
+    // UUID, and Bukkit.getWorld(uuid) starts resolving to whichever it finds first. Reporting the
+    // refusal is the only way a caller can tell.
+    //
+    // A read-only parent directory stands in for the real-world cause, which is a Windows file
+    // handle held open on the identity file — unreproducible here, identical downstream.
+    val defaultWorld = server.addSimpleWorld("world")
+    createWorldFiles(kind, "devworld")
+    writeIdentity(kind, "devworld", defaultWorld.uid)
+    val holder = identityFile(kind, "devworld").parentFile
+    assertTrue(holder.setWritable(false), "could not make the identity's directory read-only")
+
+    try {
+      val outcome = refresher(kind).refresh("devworld")
+
+      val failed = assertInstanceOf(WorldRefresher.Outcome.Failed::class.java, outcome)
+      assertTrue(
+          failed.message.contains("stale identity"),
+          "the refusal must name the identity it could not clear; got: ${failed.message}",
+      )
+      assertNull(
+          server.getWorld("devworld"),
+          "the aliased world must not have been loaded despite the failure",
+      )
+    } finally {
+      holder.setWritable(true)
+    }
   }
 
   // ── warmup ──────────────────────────────────────────────────────────

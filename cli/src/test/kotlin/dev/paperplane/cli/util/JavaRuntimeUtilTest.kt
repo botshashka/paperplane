@@ -17,6 +17,38 @@ class JavaRuntimeUtilTest {
 
   private fun fakeJava(output: String): String = fakeJavaBinary(tempDir, output)
 
+  // ── the probe subprocess ──────────────────────────────────────────
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS) // shell-script stub
+  fun `a binary that never exits is given up on, killed, and its pipe released`() {
+    // A `java` that is really a wrapper script waiting on something. Without the timeout the dev
+    // server's boot path would block here forever; without the explicit close, the early return
+    // skips the `use` below it and strands the pipe until GC.
+    val hanging = File(tempDir, "hanging-java.sh")
+    hanging.writeText("#!/bin/sh\nsleep 120\n")
+    hanging.setExecutable(true)
+
+    val started = System.currentTimeMillis()
+    val output = JavaRuntimeUtil.runProbe(hanging.absolutePath, timeoutSeconds = 1)
+    val elapsed = System.currentTimeMillis() - started
+
+    assertNull(output, "a binary that never answers must not report a version")
+    assertTrue(elapsed < 30_000, "the probe must give up on its own, not wait out the child")
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `a binary that exits non-zero still yields its banner`() {
+    // `java -version` writes to stderr and some wrappers exit non-zero; the exit code is not read,
+    // and reading it would discard a perfectly good banner.
+    val script = File(tempDir, "grumpy-java.sh")
+    script.writeText("#!/bin/sh\necho 'openjdk version \"21.0.1\" 2026-01-01' >&2\nexit 3\n")
+    script.setExecutable(true)
+
+    assertEquals(21, JavaRuntimeUtil.majorVersion(script.absolutePath))
+  }
+
   // ── majorVersion ──────────────────────────────────────────────────
 
   @Test

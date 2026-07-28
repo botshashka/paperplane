@@ -31,9 +31,13 @@ object CompanionSocketFile {
    * `worldRefresh`/`worldWarmup`/`worldReport`; v6 adds the welcome's `worldPaths`, without which
    * the CLI cannot know where Paper 26.x keeps world files.)
    *
-   * The bump is what makes a stale companion fail the handshake with the actionable "rebuild"
-   * error. Without it the versions still match, the handshake succeeds, and the first world request
-   * goes unanswered — surfacing as a 30 s timeout instead of the real cause.
+   * The bump is what makes a stale companion fail with the actionable "rebuild" error. Without it
+   * the versions still match, the handshake succeeds, and the first world request goes unanswered —
+   * surfacing as a 30 s timeout instead of the real cause.
+   *
+   * The version travels in [CompanionSocketInfo] as well as in the hello/welcome, and the CLI
+   * checks it *there*: a mismatched companion closes the connection without replying, so the
+   * welcome-side check alone would never fire. See `CompanionClient.attemptDial`.
    */
   const val PROTOCOL_VERSION = 6
 

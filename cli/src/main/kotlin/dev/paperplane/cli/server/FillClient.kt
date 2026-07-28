@@ -74,12 +74,22 @@ internal class FillClient(
 ) {
   private val gson = Gson()
 
-  /** GETs [url] as text with the Fill User-Agent (and optional [timeout]); throws on non-200. */
-  fun fetch(url: String): String {
+  /**
+   * GETs [url] as text with the required User-Agent (and optional [timeout]), preserving the status
+   * code. Use this when the *distinction* between statuses is the answer — a 404 meaning "no such
+   * artifact" versus a 5xx meaning "ask again later". [fetch] is the entry point for the common
+   * case where any non-200 is simply a failure.
+   */
+  fun get(url: String): HttpResponse<String> {
     val builder =
         HttpRequest.newBuilder().uri(URI.create(url)).header("User-Agent", Versions.userAgent())
     if (timeout != null) builder.timeout(timeout)
-    val response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+    return client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+  }
+
+  /** GETs [url] as text with the Fill User-Agent (and optional [timeout]); throws on non-200. */
+  fun fetch(url: String): String {
+    val response = get(url)
     if (response.statusCode() != HttpURLConnection.HTTP_OK) {
       throw IOException("$projectLabel API request failed: HTTP ${response.statusCode()} for $url")
     }

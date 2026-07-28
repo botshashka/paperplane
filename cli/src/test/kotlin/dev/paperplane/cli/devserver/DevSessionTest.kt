@@ -28,7 +28,8 @@ import org.junit.jupiter.api.io.TempDir
 class DevSessionTest {
 
   @TempDir lateinit var tempDir: File
-  private val ui = TerminalUI(RecordingTerminal())
+  private val terminal = RecordingTerminal()
+  private val ui = TerminalUI(terminal)
 
   private fun createSession(
       jbr: String = "off",
@@ -36,7 +37,8 @@ class DevSessionTest {
       mode: DevMode = DevMode.HOT_RELOAD,
       // The static per-scheme floor, so these tests never reach Fill. The live lookup is exercised
       // in PaperVersionResolverTest.
-      paperJavaFloor: (String) -> Int = Versions::minimumJava,
+      paperJavaFloor: (String) -> Int? = Versions::minimumJava,
+      jbrDownloader: (Int) -> File = { error("no JBR download expected in this test") },
   ): DevSession {
     val config =
         PaperPlaneConfig.load(tempDir, ui).let { cfg ->
@@ -53,6 +55,7 @@ class DevSessionTest {
         projectDir = tempDir,
         ui = ui,
         paperJavaFloor = paperJavaFloor,
+        jbrDownloader = jbrDownloader,
     )
   }
 
@@ -112,6 +115,68 @@ class DevSessionTest {
     assertFalse(result.isJbr)
   }
 
+  @Test
+  fun `resolveJava under jbr on fetches the JBR the targeted Paper needs`() {
+    // The one configuration where checkJavaFloor deliberately declines to check: PaperPlane picks
+    // the runtime itself, so nothing else would notice a regression to a fixed JBR 21 — which is
+    // precisely the UnsupportedClassVersionError this branch exists to eliminate on Paper 26.x.
+    val requested = mutableListOf<Int>()
+    val session =
+        createSession(
+            jbr = "on",
+            serverVersion = "26.1.2",
+            jbrDownloader = {
+              requested += it
+              File(tempDir, "jbr-$it/bin/java")
+                  .apply { parentFile.mkdirs() }
+                  .apply { writeText("") }
+            },
+        )
+    session.resolveMcVersion(metadata())
+
+    val result = session.resolveJava()
+
+    assertEquals(listOf(25), requested, "the download must target the Paper version's own floor")
+    assertTrue(result.isJbr)
+    assertTrue(result.bin.contains("jbr-25"))
+  }
+
+  @Test
+  fun `resolveJava under jbr on falls back to PATH java when no JBR exists at that floor`() {
+    // JetBrains publishes JBR per JDK line and lags new releases. Hot-swap is a bonus; running at
+    // all is not — so a missing build must not strand the session, as long as PATH clears the
+    // floor.
+    val session =
+        createSession(
+            jbr = "on",
+            serverVersion = "1.21.11",
+            paperJavaFloor = { 8 }, // below anything the suite could be running on
+            jbrDownloader = { throw java.io.IOException("no JBR published for $it") },
+        )
+    session.resolveMcVersion(metadata())
+
+    val result = session.resolveJava()
+
+    assertEquals("java", result.bin)
+    assertTrue(terminal.writes.any { it.contains("without hot-swap") }, "${terminal.writes}")
+  }
+
+  @Test
+  fun `resolveJava under jbr on rethrows when PATH java cannot cover the floor either`() {
+    // Falling back to a PATH java *below* the floor would swap an actionable download failure for
+    // the UnsupportedClassVersionError it was meant to prevent.
+    val session =
+        createSession(
+            jbr = "on",
+            serverVersion = "26.1.2",
+            paperJavaFloor = { 99 },
+            jbrDownloader = { throw java.io.IOException("no JBR published for $it") },
+        )
+    session.resolveMcVersion(metadata())
+
+    assertThrows(java.io.IOException::class.java) { session.resolveJava() }
+  }
+
   // ── formatDurationMs top-level function ────────────────────────────
 
   @Test
@@ -156,7 +221,7 @@ class DevSessionTest {
   fun `checkJavaFloor rejects a JVM older than the Paper it will run`() {
     val session = createSession(jbr = fakeJava(21))
 
-    val ex = assertThrows(IllegalArgumentException::class.java) { session.checkJavaFloor("26.1.2") }
+    val ex = assertThrows(StartupRejectedException::class.java) { session.checkJavaFloor("26.1.2") }
 
     // The whole point is replacing a bare UnsupportedClassVersionError with something actionable.
     assertTrue(ex.message!!.contains("requires Java 25"), ex.message)
@@ -193,29 +258,33 @@ class DevSessionTest {
     // bare UnsupportedClassVersionError.
     val session = createSession(jbr = fakeJava(25), paperJavaFloor = { 29 })
 
-    val ex = assertThrows(IllegalArgumentException::class.java) { session.checkJavaFloor("27.1.0") }
+    val ex = assertThrows(StartupRejectedException::class.java) { session.checkJavaFloor("27.1.0") }
 
     assertTrue(ex.message!!.contains("requires Java 29"), ex.message)
   }
 
   @Test
   @DisabledOnOs(OS.WINDOWS)
-  fun `checkJavaFloor asks for the floor once per version`() {
-    var lookups = 0
-    val session =
-        createSession(
-            jbr = fakeJava(25),
-            paperJavaFloor = {
-              lookups++
-              21
-            },
-        )
+  fun `checkJavaFloor warns rather than refusing when no floor could be confirmed`() {
+    // The static fallback answers 21 for every 1.x version, but Paper 1.18-1.20.4 run on Java 17.
+    // Refusing here would tell an offline user to install a JDK they do not need, so an
+    // unconfirmed floor may only warn - Paper itself has the last word.
+    val session = createSession(jbr = fakeJava(17), paperJavaFloor = { null })
 
-    repeat(5) { session.checkJavaFloor("1.21.11") }
+    session.checkJavaFloor("1.19.4")
 
-    // checkJavaFloor runs on every rebuild in the fix loop; a network round-trip per rebuild would
-    // put Fill on the inner dev loop.
-    assertEquals(1, lookups)
+    assertTrue(terminal.writes.any { it.contains("may need Java 21") }, terminal.writes.toString())
+    assertTrue(terminal.writes.any { it.contains("Could not reach") }, terminal.writes.toString())
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  fun `checkJavaFloor stays silent when an unconfirmed floor is met anyway`() {
+    val session = createSession(jbr = fakeJava(25), paperJavaFloor = { null })
+
+    session.checkJavaFloor("1.21.11")
+
+    assertFalse(terminal.writes.any { it.contains("may need Java") }, terminal.writes.toString())
   }
 
   @Test
@@ -230,7 +299,7 @@ class DevSessionTest {
   fun `resolveMcVersion throws for unsupported version`() {
     val session = createSession()
     val ex =
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(StartupRejectedException::class.java) {
           session.resolveMcVersion(metadata("1.17.1"))
         }
     assertTrue(ex.message!!.contains("not supported"))
@@ -243,7 +312,7 @@ class DevSessionTest {
   fun `hot-reload rejects Paper below 1_19_3`() {
     val session = createSession(mode = DevMode.HOT_RELOAD)
     val ex =
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(StartupRejectedException::class.java) {
           session.enforceHotReloadEligibility(metadata("1.19.2"))
         }
     assertTrue(ex.message!!.contains("Hot-reload requires Paper 1.19.3+"))
@@ -262,7 +331,7 @@ class DevSessionTest {
   fun `hot-reload rejects a curated can't-late-load dependency`() {
     val session = createSession(mode = DevMode.HOT_RELOAD)
     val ex =
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(StartupRejectedException::class.java) {
           session.enforceHotReloadEligibility(metadata().copy(depend = listOf("CommandAPI")))
         }
     assertTrue(ex.message!!.contains("plugin.yml depend 'CommandAPI'"))
@@ -278,7 +347,7 @@ class DevSessionTest {
     File(pluginsDir, "ProtocolLib.jar").writeText("fake")
 
     val ex =
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(StartupRejectedException::class.java) {
           fixture.session.enforceHotReloadEligibility(metadata())
         }
     assertTrue(ex.message!!.contains("server plugins/ jar 'ProtocolLib'"))
@@ -288,7 +357,7 @@ class DevSessionTest {
   fun `config server version overrides metadata for the eligibility floor`() {
     val session = createSession(mode = DevMode.HOT_RELOAD, serverVersion = "1.19.2")
     val ex =
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(StartupRejectedException::class.java) {
           session.enforceHotReloadEligibility(metadata("1.21.4"))
         }
     assertTrue(ex.message!!.contains("Hot-reload requires Paper 1.19.3+"))
@@ -305,7 +374,7 @@ class DevSessionTest {
             fixture.ui,
         )
     val ex =
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(StartupRejectedException::class.java) {
           fixture.session.initialBuild(fixture.gradle.nextMetadata!!, server)
         }
     assertTrue(ex.message!!.contains("Hot-reload requires Paper 1.19.3+"))
@@ -501,7 +570,7 @@ class DevSessionTest {
   fun `resolveMcVersion throws for unsupported config override`() {
     val session = createSession(serverVersion = "1.16.5")
     val ex =
-        assertThrows(IllegalArgumentException::class.java) {
+        assertThrows(StartupRejectedException::class.java) {
           session.resolveMcVersion(metadata("1.21.4"))
         }
     assertTrue(ex.message!!.contains("1.16"))

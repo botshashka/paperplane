@@ -24,7 +24,6 @@ internal class TestableBlueGreenMode(
     servers: Map<BlueGreenMode.Slot, PaperServerManager>,
     velocityDownloader: FakeVelocityDownloader,
     velocityManager: FakeVelocityManager,
-    var fixRecoveryEntered: Boolean = false,
 ) :
     BlueGreenMode(
         session = session,
@@ -32,6 +31,10 @@ internal class TestableBlueGreenMode(
         velocityDownloader = velocityDownloader,
         velocityManager = velocityManager,
     ) {
+  /** Observed state, not configuration — nothing constructs this with it already set. */
+  var fixRecoveryEntered: Boolean = false
+    private set
+
   override fun enterFixRecovery(): DevSession.RunningState? {
     fixRecoveryEntered = true
     return null
@@ -39,19 +42,13 @@ internal class TestableBlueGreenMode(
 }
 
 /** A wired blue-green mode plus the handles a test needs to drive and inspect it. */
-internal class BlueGreenSetup(
+internal data class BlueGreenSetup(
     val mode: TestableBlueGreenMode,
     val fixture: DevSessionFixture,
     val proxy: FakeVelocityManager,
     val serverA: FakePaperServerManager,
     val serverB: FakePaperServerManager,
-) {
-  operator fun component1() = mode
-
-  operator fun component2() = fixture
-
-  operator fun component3() = proxy
-}
+)
 
 /**
  * Builds a blue-green mode over two fake backends and a fake proxy. Both backends share

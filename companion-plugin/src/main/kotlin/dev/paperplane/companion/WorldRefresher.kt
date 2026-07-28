@@ -102,25 +102,10 @@ class WorldRefresher(
         Outcome.Failed(worldName, message, System.currentTimeMillis() - start)
 
     val defaultWorld = plugin.server.worlds.firstOrNull()
-    refreshGuardFailure(worldName, defaultWorld?.name)?.let {
+    val previous = plugin.server.getWorld(worldName)
+    prepareForLoad(worldName, defaultWorld, previous)?.let {
       return failed(it)
     }
-
-    val previous = plugin.server.getWorld(worldName)
-    if (previous != null) {
-      // Unload refuses while players stand in the world; parking them at the default spawn is the
-      // mechanical minimum. Where players should actually end up is presentation-time policy that
-      // lives with the transfer machinery, not here.
-      val parkAt = defaultWorld?.spawnLocation
-      if (parkAt != null) {
-        for (player in previous.players) player.teleport(parkAt)
-      }
-      if (!unloadWorld(previous, false)) {
-        return failed("could not unload the previous incarnation of '$worldName'")
-      }
-    }
-
-    resolveIdentityCollision(worldName)
     val loaded =
         createWorld(WorldCreator(worldName))
             ?: return failed("the server refused to load world '$worldName'")
@@ -131,6 +116,30 @@ class WorldRefresher(
         reloaded = previous != null,
         worldUuid = loaded.uid,
     )
+  }
+
+  /**
+   * Everything that must hold, or be cleared, before [worldName] can be loaded: the request is
+   * well-formed, any previous incarnation is unloaded, and no other world still claims its
+   * identity. Returns the reason it can't proceed, or null when the load may go ahead.
+   */
+  private fun prepareForLoad(worldName: String, defaultWorld: World?, previous: World?): String? {
+    refreshGuardFailure(worldName, defaultWorld?.name)?.let {
+      return it
+    }
+    if (previous != null) {
+      // Unload refuses while players stand in the world; parking them at the default spawn is the
+      // mechanical minimum. Where players should actually end up is presentation-time policy that
+      // lives with the transfer machinery, not here.
+      val parkAt = defaultWorld?.spawnLocation
+      if (parkAt != null) {
+        for (player in previous.players) player.teleport(parkAt)
+      }
+      if (!unloadWorld(previous, false)) {
+        return "could not unload the previous incarnation of '$worldName'"
+      }
+    }
+    return resolveIdentityCollision(worldName)
   }
 
   /**
@@ -145,14 +154,23 @@ class WorldRefresher(
    *   `Bukkit.getWorld(uuid)` starts resolving to whichever incarnation it finds first. A refusal
    *   is at least visible; silent aliasing is not, which is why this stays a pre-flight step rather
    *   than something inferred from a failed load.
+   *
+   * Returns the reason the collision could not be cleared, or null when the world is safe to load.
+   * A delete that fails — an open handle on Windows, a read-only file — has to abort the refresh:
+   * loading anyway on 26.x produces exactly the silent aliasing above, reported as a successful
+   * [Outcome.Ok] that nothing downstream can tell apart from a clean load.
    */
-  private fun resolveIdentityCollision(worldName: String) {
+  private fun resolveIdentityCollision(worldName: String): String? {
     val identityFile = layout.identityFile(worldName)
-    if (!identityFile.isFile) return
+    if (!identityFile.isFile) return null
     // Unreadable claims are cleared too: the server would either trip over the file or invent a
     // UUID behind it, and neither is worth preserving over a fresh identity.
     val uuid = layout.readIdentity(worldName)
-    if (uuid == null || plugin.server.getWorld(uuid) != null) identityFile.delete()
+    if (uuid != null && plugin.server.getWorld(uuid) == null) return null
+    if (!identityFile.delete() && identityFile.isFile) {
+      return "could not clear world '$worldName's stale identity at ${identityFile.absolutePath}"
+    }
+    return null
   }
 
   /** The reason [worldName] can't be refreshed at all, or null when the request is well-formed. */

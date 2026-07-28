@@ -179,7 +179,7 @@ internal open class RestartMode(
     val readiness = serverManager.awaitReady()
     val serverDuration = session.formatDuration(System.currentTimeMillis() - serverStart)
 
-    return if (readiness === PaperServerManager.ReadinessOutcome.Ready) {
+    return if (readiness.isReady) {
       session.ui.success("Server ready", serverDuration)
       val totalDuration = session.formatDuration(System.currentTimeMillis() - totalStart)
       session.ui.totalTime(totalDuration)

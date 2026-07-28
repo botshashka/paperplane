@@ -6,6 +6,19 @@ import java.io.File
 internal object ProjectTemplates {
 
   /**
+   * Fills the `%%NAME%%` placeholders in a template that has already been `trimIndent`ed.
+   *
+   * This is a file-wide rule, not a per-template quirk: every multi-line value here is substituted
+   * afterwards rather than interpolated into the literal. Kotlin interpolates *first*, so a value
+   * whose own lines sit at a shallower indent than the template body lowers the common indent that
+   * `trimIndent` then strips from everything — which is how a scaffolded `build.gradle.kts` ends up
+   * with `plugins {` at column 4 and `id(...)` at column 0. Blocks are therefore written at their
+   * final indentation (top level at column 0, one nesting level at 4) and pasted in here.
+   */
+  private fun String.substitute(vararg values: Pair<String, String>): String =
+      values.fold(this) { text, (placeholder, value) -> text.replace(placeholder, value) }
+
+  /**
    * `pluginManagement` block that lets a generated project resolve the `dev.paperplane` Gradle
    * plugin from `~/.m2`. Shared between [settingsGradle] (new projects) and [InitCommand] (existing
    * projects) so the two sources of truth stay in sync.
@@ -88,9 +101,6 @@ internal object ProjectTemplates {
           }
           .joinToString("\n") { "    $it" }
 
-  // Blocks are written at their final indentation — top level at column 0, one nesting level at
-  // 4 — because they are substituted into the template *after* trimIndent, never interpolated
-  // into it. See [renderBuildGradleTemplate].
   private fun buildKotlinToolchainBlock(isKotlin: Boolean, javaRelease: Int): String =
       if (isKotlin) "\n\nkotlin {\n    jvmToolchain($javaRelease)\n}" else ""
 
@@ -140,10 +150,9 @@ internal object ProjectTemplates {
   /**
    * Emits the confirmed [mockbukkit] coordinate, or a comment explaining its absence.
    *
-   * The caller decides by asking Maven Central ([MockBukkitCatalog]) rather than by reading Paper's
-   * release channel. Channel was the old proxy and it was wrong: Paper 26.2 went STABLE while
-   * `mockbukkit-v26.2` still 404d, so the newest version the picker recommends scaffolded a build
-   * that could not resolve.
+   * The caller decides by asking Maven Central ([MockBukkitCatalog]), which is the only thing that
+   * knows: MockBukkit publishes one artifact per api-version on its own schedule and never
+   * backfills, so nothing about Paper predicts it.
    *
    * Substituting a near-miss artifact is not an option — pairing `mockbukkit-v26.1.2` with
    * paper-api 26.2 resolves and then dies on the scaffolded test's first line with
@@ -185,10 +194,6 @@ internal object ProjectTemplates {
       spotlessBlock: String,
       deps: String,
   ): String {
-    // The multi-line blocks are substituted after trimIndent, never interpolated into the literal.
-    // Kotlin interpolates first, so a value whose lines are indented less than the template's own
-    // body lowers the common indent trimIndent then strips from *everything* — which is how the
-    // scaffolded build.gradle.kts ended up with `plugins {` at column 4 and `id(...)` at column 0.
     return """
         plugins {
         %%PLUGINS%%
@@ -223,10 +228,12 @@ internal object ProjectTemplates {
         }
     """
         .trimIndent()
-        .replace("%%PLUGINS%%", plugins)
-        .replace("%%KOTLIN%%", kotlinBlock)
-        .replace("%%SPOTLESS%%", spotlessBlock)
-        .replace("%%DEPS%%", deps) + "\n"
+        .substitute(
+            "%%PLUGINS%%" to plugins,
+            "%%KOTLIN%%" to kotlinBlock,
+            "%%SPOTLESS%%" to spotlessBlock,
+            "%%DEPS%%" to deps,
+        ) + "\n"
   }
 
   /**
@@ -353,8 +360,6 @@ internal object ProjectTemplates {
       className: String,
       paperVersion: String,
   ): String {
-    // Substituted after trimIndent, never interpolated into the literal: a multi-line value
-    // interpolated at column 0 would reset the common indent and flatten the whole template.
     return """
         package $packageName;
 
@@ -378,9 +383,9 @@ internal object ProjectTemplates {
   private const val MOCKBUKKIT_NOTE_PLACEHOLDER = "%%MOCKBUKKIT_ABSENT_NOTE%%"
 
   private fun String.withMockbukkitNote(paperVersion: String): String =
-      replace(
-          MOCKBUKKIT_NOTE_PLACEHOLDER,
-          mockbukkitAbsentNote(paperVersion, indent = "// ").joinToString("\n"),
+      substitute(
+          MOCKBUKKIT_NOTE_PLACEHOLDER to
+              mockbukkitAbsentNote(paperVersion, indent = "// ").joinToString("\n")
       )
 
   /** Kotlin counterpart of [testPluginJava]; same MockBukkit-present / absent split. */

@@ -210,7 +210,10 @@ class CompanionSocketServer(
           // drop only this connection. Letting it escape would kill the accept loop and leave the
           // companion permanently undialable, which is exactly the CLI-can't-brick-us invariant.
           e: Exception) {
-        logger.fine("Companion socket handshake failed: ${e.message}")
+        // Warning, not fine: the CLI never sees why it was rejected — the connection is closed
+        // without a reply — so this line is the only account of a refused handshake, and at FINE
+        // the default console configuration swallows it.
+        logger.warning("Companion socket handshake failed: ${e.message}")
         try {
           candidate.close()
         } catch (_: IOException) {}

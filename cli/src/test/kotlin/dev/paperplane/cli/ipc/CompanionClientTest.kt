@@ -141,6 +141,36 @@ class CompanionClientTest {
   }
 
   @Test
+  fun `a stale companion is named as such, not left to time out the dial`() {
+    // What a real version-skewed companion does: it validates the hello's protocolVersion itself
+    // and drops the connection *without writing a welcome*. So the welcome-side check above can
+    // never fire against the real server — the CLI reads EOF, treats it as transient, and re-dials
+    // the same stale jar until the whole connect timeout expires, with the actual cause visible
+    // only in a Level.FINE line nobody sees.
+    //
+    // The version in the discovery file is the one signal available before any of that, which is
+    // why the CLI checks it there.
+    FakeCompanionSocket(serverDir, protocolVersion = 5, answerHello = false).use { companion ->
+      companion.start()
+      CompanionClient(serverDir).use { client ->
+        val start = System.currentTimeMillis()
+
+        val outcome = client.connect(10_000, alive)
+
+        val failed =
+            assertInstanceOf(CompanionClient.ConnectOutcome.CompanionFailed::class.java, outcome)
+        assertTrue(failed.message.contains("rebuild"), "got: ${failed.message}")
+        assertTrue(failed.message.contains("protocol 5"), "got: ${failed.message}")
+        assertTrue(
+            System.currentTimeMillis() - start < 5_000,
+            "a stale companion must be reported at once, not after the dial timeout",
+        )
+        assertFalse(client.isConnected)
+      }
+    }
+  }
+
+  @Test
   fun `a token-rejecting companion closes the socket and the dial keeps retrying`() {
     // The fake drops non-matching tokens exactly like the real companion; feed the client a
     // handshake file whose token the companion won't accept.

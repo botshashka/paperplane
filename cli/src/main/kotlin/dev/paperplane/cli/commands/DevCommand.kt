@@ -11,6 +11,7 @@ import dev.paperplane.cli.devserver.DevSession
 import dev.paperplane.cli.devserver.HotReloadMode
 import dev.paperplane.cli.devserver.ModeSelectionFlow
 import dev.paperplane.cli.devserver.RestartMode
+import dev.paperplane.cli.devserver.StartupRejectedException
 import dev.paperplane.cli.gradle.GradleBridge
 import dev.paperplane.cli.server.PaperDownloader
 import dev.paperplane.cli.ui.EXIT_CANCELLED
@@ -21,7 +22,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-class DevCommand(
+open class DevCommand(
     private val ui: TerminalUI,
     private val prompts: InteractivePrompts,
 ) : CliktCommand(name = "dev") {
@@ -34,11 +35,16 @@ class DevCommand(
     } catch (_: PromptCancelledException) {
       ui.cancelled()
       throw ProgramResult(EXIT_CANCELLED)
-    } catch (e: IllegalArgumentException) {
+    } catch (e: StartupRejectedException) {
       // Startup rejections that already carry a written-for-the-user message: an unsupported Paper
       // version, or a host JVM below Paper's Java floor. Both are reachable on the initial build,
       // where nothing else catches them, and Clikt would otherwise print a raw stack trace over
       // the message.
+      //
+      // A dedicated type rather than IllegalArgumentException: `runInternal` covers the whole
+      // session — config load, build, download, proxy, watch loop — and IllegalArgumentException is
+      // a common JDK supertype in there (NumberFormatException, URI.create, require). Catching it
+      // would render a malformed download URL as a bare "Illegal character in path at index 42".
       ui.block { error(e.message ?: "Dev server failed to start") }
       throw ProgramResult(1)
     } finally {
@@ -47,7 +53,12 @@ class DevCommand(
     }
   }
 
-  private fun runInternal() {
+  /**
+   * The whole session. `protected open` purely as a test seam: `run`'s job is deciding which
+   * throwables become a written-for-the-user message and which reach the top with their stack
+   * trace, and that decision cannot be exercised without a session that fails on demand.
+   */
+  protected open fun runInternal() {
     val version = Versions.paperplaneVersion()
     ui.header(version)
 

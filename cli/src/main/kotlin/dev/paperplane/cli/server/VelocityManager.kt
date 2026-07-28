@@ -160,7 +160,10 @@ open class VelocityManager(private val proxyDir: File, private val ui: TerminalU
    * them: "Proxy failed to start" alone leaves the user unable to tell a Velocity that crashed on
    * its config from one that is merely slow. [description] is written to be read as-is.
    */
-  sealed class ProxyReadiness(val description: String) {
+  sealed class ProxyReadiness(override val description: String) : Readiness {
+    override val isReady: Boolean
+      get() = this is Ready
+
     override fun toString(): String = description
 
     /** The proxy accepted a connection on its port. */

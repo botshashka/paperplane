@@ -33,15 +33,25 @@ internal object WorldMetadataNbt {
   /**
    * Opens [file] as an NBT stream, transparently inflating a gzip member. Mirrors the server's own
    * sniff: saved data is written compressed, but the reader accepts either.
+   *
+   * The wrap is guarded because [GZIPInputStream]'s constructor reads the header and throws on a
+   * truncated one — a real outcome for a `metadata.dat` caught mid-save. The caller's `use` only
+   * runs once this returns, so an unguarded throw would strand the file handle until GC, and on
+   * Windows a live handle makes the identity-file delete in [WorldRefresher] fail.
    */
   private fun open(file: File): DataInputStream {
     val bytes: InputStream = file.inputStream().buffered()
-    bytes.mark(GZIP_MAGIC.size)
-    val header = ByteArray(GZIP_MAGIC.size)
-    val read = bytes.read(header)
-    bytes.reset()
-    val gzipped = read == GZIP_MAGIC.size && header.contentEquals(GZIP_MAGIC)
-    return DataInputStream(if (gzipped) GZIPInputStream(bytes) else bytes)
+    return try {
+      bytes.mark(GZIP_MAGIC.size)
+      val header = ByteArray(GZIP_MAGIC.size)
+      val read = bytes.read(header)
+      bytes.reset()
+      val gzipped = read == GZIP_MAGIC.size && header.contentEquals(GZIP_MAGIC)
+      DataInputStream(if (gzipped) GZIPInputStream(bytes) else bytes)
+    } catch (e: IOException) {
+      bytes.close()
+      throw e
+    }
   }
 
   /** Walks the root compound down to `data.uuid` and decodes it, or null if that path is absent. */

@@ -107,15 +107,9 @@ class WorldLayout(val kind: Kind, val worldRoot: File) {
 
     /**
      * Canonical comparison so a symlinked or relatively-specified server root can't read as a
-     * different directory; an unresolvable path falls back to the absolute form rather than
-     * throwing, because the layout question still has a usable answer.
+     * different directory.
      */
-    private fun sameDirectory(a: File, b: File): Boolean =
-        try {
-          a.canonicalFile == b.canonicalFile
-        } catch (_: IOException) {
-          a.absoluteFile == b.absoluteFile
-        }
+    private fun sameDirectory(a: File, b: File): Boolean = a.normalized() == b.normalized()
 
     private const val LEVEL_DATA = "level.dat"
     private const val LEVEL_DATA_OLD = "level.dat_old"
@@ -146,9 +140,16 @@ class WorldLayout(val kind: Kind, val worldRoot: File) {
 data class WorldPaths(val worldRoot: String, val primaryWorldDir: String) {
   companion object {
     /** Reads both paths off [server], or null when no world is loaded to read them from. */
-    fun detect(server: Server): WorldPaths? {
-      val primaryWorldDir = primaryWorldDir(server) ?: return null
-      val layout = WorldLayout.of(primaryWorldDir, server.worldContainer) ?: return null
+    fun detect(server: Server): WorldPaths? =
+        of(primaryWorldDir(server) ?: return null, server.worldContainer)
+
+    /**
+     * [detect]'s decision, over the two paths it reads — the seam tests drive, mirroring the one
+     * [WorldLayout] already has. Without it nothing checks the pairing, and swapping the two
+     * strings would ship a welcome that puts every synced world in the wrong place.
+     */
+    internal fun of(primaryWorldDir: File, worldContainer: File): WorldPaths? {
+      val layout = WorldLayout.of(primaryWorldDir, worldContainer) ?: return null
       return WorldPaths(layout.worldRoot.path, primaryWorldDir.path)
     }
   }
@@ -166,10 +167,16 @@ data class WorldPaths(val worldRoot: String, val primaryWorldDir: String) {
  * as a bug. Falls back to the plain absolute form if the filesystem can't resolve it.
  */
 private fun primaryWorldDir(server: Server): File? =
-    server.worlds.firstOrNull()?.worldPath?.toFile()?.let {
-      try {
-        it.canonicalFile
-      } catch (_: IOException) {
-        it.absoluteFile
-      }
+    server.worlds.firstOrNull()?.worldPath?.toFile()?.normalized()
+
+/**
+ * The canonical form of this path, falling back to the plain absolute form when the filesystem
+ * cannot resolve it — a path that can't be canonicalized still answers every question asked of it
+ * here, so failing would be worse than approximating.
+ */
+internal fun File.normalized(): File =
+    try {
+      canonicalFile
+    } catch (_: IOException) {
+      absoluteFile
     }

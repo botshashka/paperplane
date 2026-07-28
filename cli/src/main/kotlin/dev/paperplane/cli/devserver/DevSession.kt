@@ -24,8 +24,31 @@ import dev.paperplane.cli.util.JavaRuntimeUtil
 import dev.paperplane.cli.util.formatDurationMs
 import dev.paperplane.cli.watcher.FileWatcher
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+
+/**
+ * A startup condition the user has to fix before a dev server can run — an unsupported Paper
+ * version, a host JVM below Paper's stated floor, an ineligible hot-reload setup.
+ *
+ * Its own type rather than [IllegalArgumentException] so `DevCommand` can render exactly these with
+ * their own message and nothing else: the command's catch wraps the entire session, and
+ * `IllegalArgumentException` is a common JDK supertype in there (`NumberFormatException`,
+ * `URI.create`, every `require`). Catching that would dress a malformed download URL up as a
+ * startup rejection and swallow its stack trace.
+ */
+class StartupRejectedException(message: String) : RuntimeException(message)
+
+/**
+ * The default [DevSession.paperJavaFloor]: Paper's stated Java floor, from Fill.
+ *
+ * The resolver is created on first ask and then reused, so the session's repeated lookups —
+ * `checkJavaFloor` and, under `jbr: on`, `resolveJava` — share one memo and one HttpClient, while a
+ * session that never asks pays for neither.
+ */
+private fun statedPaperJavaFloor(): (String) -> Int? {
+  val resolver by lazy { PaperVersionResolver() }
+  return { resolver.statedMinimumJava(it) }
+}
 
 internal class DevSession(
     config: PaperPlaneConfig,
@@ -48,12 +71,19 @@ internal class DevSession(
      */
     internal val loadResultWaiter: LoadResultWaiter = socketLoadResultWaiter(),
     /**
-     * Paper's Java floor for a given version. Hits Fill by default, falling back to the scheme's
-     * known floor when unreachable; injected so tests can drive [checkJavaFloor] without network.
-     * Built per call rather than held, so no session pays for an HttpClient it never uses — and
-     * [requiredJavaByVersion] means it is called at most once per version anyway.
+     * Paper's *stated* Java floor for a version, straight from Fill — null when Fill could not be
+     * read at all.
+     *
+     * The null is load-bearing. "Fill says 25" and "we could not ask" are different facts, and
+     * [checkJavaFloor] refuses to launch only on the first: the static fallback reports 21 for
+     * every 1.x version, including the 1.18–1.20.4 range that genuinely runs on Java 17, so
+     * throwing on a guessed floor would tell an offline user to install a JDK they don't need.
+     *
+     * Injected so tests can drive the check without network.
      */
-    internal val paperJavaFloor: (String) -> Int = { PaperVersionResolver().minimumJava(it) },
+    internal val paperJavaFloor: (String) -> Int? = statedPaperJavaFloor(),
+    /** Downloads a JBR of the requested major, returning its binary. Injected for tests. */
+    internal val jbrDownloader: (Int) -> File = { JbrDownloader(ui).download("$it") },
 ) {
   /**
    * Holds the current config. This is `var` because the reverse-sync of `server.ops` on shutdown
@@ -267,34 +297,37 @@ internal class DevSession(
   fun resolveMcVersion(metadata: ProjectMetadata): String {
     val mcVersion = config.server.version ?: metadata.paperApiVersion
     if (!Versions.isSupported(mcVersion)) {
-      throw IllegalArgumentException(
+      throw StartupRejectedException(
           "Paper $mcVersion is not supported by PaperPlane, which requires " +
               "Paper ${Versions.MIN_SUPPORTED_PAPER} or newer. " +
               "Please change your Paper version."
       )
     }
+    targetMcVersion = mcVersion
     return mcVersion
   }
 
   /**
-   * The JVM release the targeted Paper needs, read from Fill and memoized for the session.
+   * The Paper version this session targets, recorded by [resolveMcVersion].
    *
-   * Live rather than hardcoded: [Versions.minimumJava] only knows today's two lines, so the day
-   * Paper raises the floor again a static answer would pass this check and hand the user the bare
-   * `UnsupportedClassVersionError` the check exists to replace. Fill is the same source that
-   * publishes the version, and it falls back to the static floor when unreachable.
+   * A session runs exactly one, so it is stored rather than threaded: [resolveJava] needs it to
+   * size the `jbr: on` download but is reached from [launchSpec], which has no metadata in hand.
+   * Null only before the first successful metadata read, which every path that forces [launchSpec]
+   * runs first.
    */
-  private val requiredJavaByVersion = ConcurrentHashMap<String, Int>()
+  @Volatile private var targetMcVersion: String? = null
 
   /**
-   * The release [resolveJava] fetches under `jbr: on`. Written by [checkJavaFloor], which always
-   * runs earlier in the build than [launchSpec] is forced, so the download targets the Paper this
-   * session is actually about to start.
+   * Paper's best-known Java floor for [mcVersion]: what Fill states, or the scheme's static floor
+   * when Fill could not be read. Use this to *size* something; use [paperJavaFloor] directly when
+   * the difference between a stated and a guessed floor matters.
+   *
+   * Live rather than hardcoded, because [Versions.minimumJava] only knows today's two lines: the
+   * day Paper raises the floor again, a static answer would hand the user the bare
+   * `UnsupportedClassVersionError` this exists to replace.
    */
-  @Volatile private var jbrTargetMajor: Int = Versions.JAVA_LEGACY
-
   private fun requiredJava(mcVersion: String): Int =
-      requiredJavaByVersion.computeIfAbsent(mcVersion, paperJavaFloor).also { jbrTargetMajor = it }
+      paperJavaFloor(mcVersion) ?: Versions.minimumJava(mcVersion)
 
   /**
    * The JVM that will host the dev server, known *without* resolving [launchSpec].
@@ -317,20 +350,34 @@ internal class DevSession(
    * run. Paper's date-based line moved the floor to Java 25, and without this the server subprocess
    * dies with a bare `UnsupportedClassVersionError` that says nothing about which JDK to install.
    *
-   * Advisory in one direction only: a JVM we cannot interrogate is allowed through, since refusing
-   * to launch on a failed `java -version` parse would be worse than letting Paper report it.
+   * Advisory in one direction only, and the same asymmetry applies to the floor itself: a JVM we
+   * cannot interrogate is allowed through rather than refused on a failed `java -version` parse,
+   * and so is a JVM below a floor nobody *stated*. [paperJavaFloor] falls back to 21 for every 1.x
+   * version when Fill is unreachable, but Paper 1.18–1.20.4 run on Java 17 — so a hard rejection
+   * there would be a confident refusal built on a guess. Paper reports that case itself.
    */
   fun checkJavaFloor(mcVersion: String) {
-    val required = requiredJava(mcVersion)
     val javaBin = plannedJavaBin() ?: return
     val actual = JavaRuntimeUtil.majorVersion(javaBin) ?: return
-    if (actual >= required) return
-    throw IllegalArgumentException(
-        "Paper $mcVersion requires Java $required, but $javaBin is Java $actual. " +
-            "Install a JDK $required+ and put it on your PATH, set `dev.jbr: on` in " +
+    val stated =
+        paperJavaFloor(mcVersion) ?: return warnUnconfirmedFloor(mcVersion, javaBin, actual)
+    if (actual >= stated) return
+    throw StartupRejectedException(
+        "Paper $mcVersion requires Java $stated, but $javaBin is Java $actual. " +
+            "Install a JDK $stated+ and put it on your PATH, set `dev.jbr: on` in " +
             "paperplane.yml to let PaperPlane fetch one, or point `dev.jbr` at a " +
-            "Java $required+ binary."
+            "Java $stated+ binary."
     )
+  }
+
+  /** The soft half of [checkJavaFloor]: say so, then let Paper have the final word. */
+  private fun warnUnconfirmedFloor(mcVersion: String, javaBin: String, actual: Int) {
+    val guessed = Versions.minimumJava(mcVersion)
+    if (actual >= guessed) return
+    ui.block {
+      warning("Paper $mcVersion may need Java $guessed, but $javaBin is Java $actual")
+      status("Could not reach the Paper API to confirm — starting anyway.")
+    }
   }
 
   private val modeSelector = ModeSelector()
@@ -363,7 +410,7 @@ internal class DevSession(
             serverPluginsDir,
         )
     if (rejections.isEmpty()) return
-    throw IllegalArgumentException(
+    throw StartupRejectedException(
         "Hot-reload is unavailable — " +
             rejections.joinToString("; ") { "${it.matchedBy}: ${it.reason}" } +
             ". Use `dev.mode: restart` or `blue-green`, or set `dev.fallback: auto` " +
@@ -712,7 +759,7 @@ internal class DevSession(
     serverManager.start(paperJar, launchSpec)
     val readiness = ui.spin(spinLabel) { serverManager.awaitReady() }
     val serverDuration = formatDuration(System.currentTimeMillis() - serverStart)
-    if (readiness !== PaperServerManager.ReadinessOutcome.Ready) {
+    if (!readiness.isReady) {
       ui.readinessFailed("Server failed to start", serverDuration, readiness)
       serverManager.ipc.sendStatus(
           CompanionWire.STATE_ERROR,
@@ -889,11 +936,11 @@ internal class DevSession(
         // Must match the targeted Paper's floor. Downloading a fixed JBR 21 here would hand
         // Paper 26.x a JVM it refuses to start on, and the resulting error would tell the user to
         // point `dev.jbr` somewhere better — advice that cannot apply, because under `jbr: on`
-        // PaperPlane chose the runtime.
-        val target = jbrTargetMajor
+        // PaperPlane chose the runtime. Read straight off the session's target version, so it
+        // cannot drift from whatever ran last.
+        val target = targetMcVersion?.let(::requiredJava) ?: Versions.JAVA_LEGACY
         runCatching {
-              val javaBin =
-                  ui.spin("Downloading JBR $target...") { JbrDownloader(ui).download("$target") }
+              val javaBin = ui.spin("Downloading JBR $target...") { jbrDownloader(target) }
               JavaRuntime(javaBin.absolutePath, true)
             }
             // JetBrains publishes JBR per JDK line and lags new releases, so there may be no build

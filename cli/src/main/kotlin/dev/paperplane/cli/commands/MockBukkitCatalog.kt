@@ -1,12 +1,11 @@
 package dev.paperplane.cli.commands
 
 import dev.paperplane.cli.Versions
+import dev.paperplane.cli.server.FillClient
+import dev.paperplane.cli.util.timeoutHttpClient
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URI
 import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.time.Duration
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -24,11 +23,9 @@ data class MockBukkitDependency(val artifact: String, val version: String) {
  * Answers the one question the scaffold actually needs: **is there a MockBukkit release for this
  * Paper, and which one?**
  *
- * `ppl create` used to infer that from Paper's own release channel — STABLE was taken to mean the
- * artifact exists. That proxy is wrong in both directions and broke on Paper 26.2: Paper promoted
- * it to STABLE while `mockbukkit-v26.2` still 404s, so the happy path scaffolded a build that could
- * not resolve. MockBukkit publishes one artifact per api-version on its own schedule and never
- * backfills, so nothing about Paper's channel predicts it. Only Maven Central knows.
+ * MockBukkit publishes one artifact per api-version, on its own schedule, and never backfills, so
+ * nothing about Paper predicts it — Paper's release channel least of all. Only Maven Central knows,
+ * so this asks it.
  *
  * The artifact name and its version are read from the *same* metadata document on purpose. They are
  * one fact, not two: `mockbukkit-v1.21` stops at 4.110.0 and `mockbukkit-v26.1.2` *starts* at
@@ -38,21 +35,17 @@ data class MockBukkitDependency(val artifact: String, val version: String) {
  * [resolve] returns null for "no MockBukkit here", which callers must render as an omitted
  * dependency *and* a test source that does not import it; see [ProjectTemplates].
  */
-open class MockBukkitCatalog(
-    private val client: HttpClient = defaultClient(),
-    private val baseUrl: String = "https://repo1.maven.org/maven2",
+class MockBukkitCatalog(
+    /** Internal rather than private so a test can pin the production default's connect timeout. */
+    internal val httpClient: HttpClient = timeoutHttpClient(TIMEOUT),
+    internal val repositoryUrl: String = MAVEN_CENTRAL,
 ) {
   companion object {
-    private const val TIMEOUT_SECONDS = 5L
-
-    /**
-     * A connect timeout as well as a request timeout — `HttpRequest.timeout` only bounds the
-     * exchange once the connection is up, so a black-holed route would otherwise stall `ppl create`
-     * on the OS default of ~75s behind a spinner.
-     */
-    private fun defaultClient(): HttpClient =
-        HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(TIMEOUT_SECONDS)).build()
+    private const val MAVEN_CENTRAL = "https://repo1.maven.org/maven2"
+    private val TIMEOUT = Duration.ofSeconds(5)
   }
+
+  private val http = FillClient(httpClient, "MockBukkit", TIMEOUT)
 
   /**
    * The MockBukkit release to scaffold for [mcVersion], or null when there is none to scaffold.
@@ -68,16 +61,16 @@ open class MockBukkitCatalog(
    * confirmed only costs them a commented-out line they can uncomment. So an outage degrades to the
    * scaffold that always builds.
    */
-  open fun resolve(mcVersion: String): MockBukkitDependency? {
+  fun resolve(mcVersion: String): MockBukkitDependency? {
     val artifact = Versions.mockbukkitArtifact(mcVersion)
     return when (val fetched = fetch(artifact)) {
       Fetch.Absent -> null
-      Fetch.Unavailable -> offlinePin(artifact)
+      Fetch.Unavailable -> offlinePin(mcVersion)
       // A 200 carrying an unparseable body is Maven Central misbehaving, not proof of absence,
       // so it degrades the same way an outage does.
       is Fetch.Found ->
           parseLatestRelease(fetched.body)?.let { MockBukkitDependency(artifact, it) }
-              ?: offlinePin(artifact)
+              ?: offlinePin(mcVersion)
     }
   }
 
@@ -98,17 +91,9 @@ open class MockBukkitCatalog(
   }
 
   private fun fetch(artifact: String): Fetch {
-    val url = "$baseUrl/org/mockbukkit/mockbukkit/$artifact/maven-metadata.xml"
+    val url = "$repositoryUrl/org/mockbukkit/mockbukkit/$artifact/maven-metadata.xml"
     return try {
-      val response =
-          client.send(
-              HttpRequest.newBuilder()
-                  .uri(URI.create(url))
-                  .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
-                  .header("User-Agent", Versions.userAgent())
-                  .build(),
-              HttpResponse.BodyHandlers.ofString(),
-          )
+      val response = http.get(url)
       when (response.statusCode()) {
         HttpURLConnection.HTTP_OK -> Fetch.Found(response.body())
         HttpURLConnection.HTTP_NOT_FOUND -> Fetch.Absent
@@ -119,11 +104,19 @@ open class MockBukkitCatalog(
     } catch (_: InterruptedException) {
       Thread.currentThread().interrupt()
       Fetch.Unavailable
+    } catch (_: IllegalArgumentException) {
+      // URI.create on an artifact name carrying a space, '%' or '#'. Callers validate the version
+      // before it reaches here; this is the backstop that keeps a bad one a degraded scaffold
+      // rather than a raw stack trace out of Clikt.
+      Fetch.Unavailable
     }
   }
 
-  private fun offlinePin(artifact: String): MockBukkitDependency? =
-      Versions.MOCKBUKKIT_OFFLINE_PINS[artifact]?.let { MockBukkitDependency(artifact, it) }
+  /** Routed through [Versions] so the pin map has exactly one reader that knows how it is keyed. */
+  private fun offlinePin(mcVersion: String): MockBukkitDependency? =
+      Versions.mockbukkitOfflinePin(mcVersion)?.let {
+        MockBukkitDependency(Versions.mockbukkitArtifact(mcVersion), it)
+      }
 
   /**
    * Reads `<versioning><release>` from a `maven-metadata.xml`, falling back to `<latest>`.

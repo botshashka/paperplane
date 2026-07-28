@@ -124,9 +124,12 @@ test.
   the server itself created and unloaded satisfies it on both lines. What it
   still catches is the failure that matters — a refresh for a world that was
   never placed, which Paper would answer by *generating* an empty one.
-- Protocol v6 makes an old companion jar fail the handshake with the actionable
-  "rebuild" error rather than answering world requests from a layout the CLI
-  cannot interpret.
+- Protocol v6 makes an old companion jar fail with the actionable "rebuild"
+  error rather than answering world requests from a layout the CLI cannot
+  interpret. The CLI reads the version off the **discovery file**, before it
+  dials: a mismatched companion validates the hello itself and closes the
+  connection without replying, so a check that waited for the welcome would see
+  only EOF, treat it as transient, and retry into a full dial timeout.
 - **`ServerSync` needed no change**, and that is worth recording rather than
   assuming: it identifies world directories by `level.dat`, which on 26.x
   selects the level directory — so one clone carries every dimension instead of

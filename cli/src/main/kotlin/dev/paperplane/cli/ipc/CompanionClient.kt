@@ -54,6 +54,11 @@ internal class CompanionClient(
     private const val HANDSHAKE_READ_TIMEOUT_MS = 2_000
     private const val AWAIT_POLL_INTERVAL_MS = 100L
     private const val READER_JOIN_TIMEOUT_MS = 500L
+
+    /** The one wording for a stale companion jar, whichever side of the dial notices it. */
+    internal fun protocolMismatchMessage(peerVersion: Int): String =
+        "companion speaks protocol $peerVersion, this CLI speaks " +
+            "${CompanionSocketFile.PROTOCOL_VERSION} — rebuild to refresh the companion jar"
   }
 
   /** Outcome of [connect]'s dial loop. */
@@ -147,13 +152,22 @@ internal class CompanionClient(
    * One dial attempt: [ConnectOutcome.Connected] on success, [ConnectOutcome.CompanionFailed] on a
    * fatal version mismatch (won't heal by re-dialing — surface it now so the user gets "rebuild the
    * companion jar" instead of waiting out the whole timeout), or null to keep retrying.
+   *
+   * The version is checked from the handshake file, before dialing, because that is the only place
+   * a mismatch is actually observable: a stale companion validates the hello's version itself and
+   * closes the socket **without answering**, so the welcome-side check below never sees a reply —
+   * the CLI would read EOF, treat it as transient, and retry into a full dial timeout.
    */
-  private fun attemptDial(info: CompanionSocketInfo): ConnectOutcome? =
-      try {
-        if (tryConnect(info)) ConnectOutcome.Connected else null
-      } catch (e: ProtocolMismatchException) {
-        ConnectOutcome.CompanionFailed(e.message ?: "companion protocol mismatch")
-      }
+  private fun attemptDial(info: CompanionSocketInfo): ConnectOutcome? {
+    if (info.protocolVersion != CompanionSocketFile.PROTOCOL_VERSION) {
+      return ConnectOutcome.CompanionFailed(protocolMismatchMessage(info.protocolVersion))
+    }
+    return try {
+      if (tryConnect(info)) ConnectOutcome.Connected else null
+    } catch (e: ProtocolMismatchException) {
+      ConnectOutcome.CompanionFailed(e.message ?: "companion protocol mismatch")
+    }
+  }
 
   /**
    * One connect + handshake attempt. A transient failure — refused connection (stale port file),
@@ -230,10 +244,7 @@ internal class CompanionClient(
         CompanionWire.decode(line) as? CompanionEvent.Welcome
             ?: throw IOException("invalid handshake reply: $line")
     if (welcome.protocolVersion != CompanionSocketFile.PROTOCOL_VERSION) {
-      throw ProtocolMismatchException(
-          "companion speaks protocol ${welcome.protocolVersion}, this CLI speaks " +
-              "${CompanionSocketFile.PROTOCOL_VERSION} — rebuild to refresh the companion jar"
-      )
+      throw ProtocolMismatchException(protocolMismatchMessage(welcome.protocolVersion))
     }
     return welcome
   }

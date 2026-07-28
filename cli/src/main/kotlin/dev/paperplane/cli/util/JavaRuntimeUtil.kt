@@ -42,19 +42,25 @@ object JavaRuntimeUtil {
   private fun probe(javaBin: String): String? =
       probes.computeIfAbsent(javaBin) { Optional.ofNullable(runProbe(it)) }.orElse(null)
 
-  private fun runProbe(javaBin: String): String? {
+  /**
+   * [timeoutSeconds] is a parameter only so a test can drive the give-up path without waiting out
+   * the real budget; production always uses [PROBE_TIMEOUT_SECONDS].
+   */
+  internal fun runProbe(javaBin: String, timeoutSeconds: Long = PROBE_TIMEOUT_SECONDS): String? {
     var proc: Process? = null
     return try {
       proc = ProcessBuilder(javaBin, "-version").redirectErrorStream(true).start()
       // Wait first, then read. Reading to EOF up front would block forever on a binary that never
       // closes stdout (a wrapper script, something waiting on stdin), leaving the timeout below
-      // unreachable — and this now runs on the dev server's boot path.
+      // unreachable.
       //
       // Safe only because a `java -version` banner is a few hundred bytes, far short of the 64KB
       // pipe buffer that would make the child block on write while we wait for it to exit. Do not
       // reuse this order for a command with unbounded output.
-      val exited = proc.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-      if (!exited) return null
+      val exited = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+      // Closed explicitly: this path skips the `use` below, and destroyForcibly does not release
+      // the pipe. On Windows a live handle also keeps the binary itself locked.
+      if (!exited) return proc.inputStream.use { null }
       proc.inputStream.bufferedReader().use { it.readText() }
     } catch (_: Exception) {
       null

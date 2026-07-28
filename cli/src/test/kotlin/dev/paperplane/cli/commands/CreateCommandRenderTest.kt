@@ -31,7 +31,14 @@ private fun offlineResolver(): PaperVersionResolver =
  * publishes a new artifact.
  */
 private fun offlineCatalog(): MockBukkitCatalog =
-    MockBukkitCatalog(baseUrl = "http://127.0.0.1:1/maven2")
+    MockBukkitCatalog(repositoryUrl = "http://127.0.0.1:1/maven2")
+
+/**
+ * The whole outside world, unroutable. [hostJavaMajor] is pinned rather than probed: whether a
+ * scaffold needs a toolchain download must not depend on which JDK happens to run the suite.
+ */
+internal fun offlineEnvironment(hostJavaMajor: () -> Int? = { 21 }) =
+    CreateEnvironment(::offlineResolver, ::offlineCatalog, hostJavaMajor)
 
 /**
  * Visual regression tests for [CreateCommand]'s non-interactive path.
@@ -50,14 +57,12 @@ class CreateCommandRenderTest : RenderTestBase() {
       prompts: InteractivePrompts,
       var nextWrapperResult: Boolean = true,
       hostJavaMajor: () -> Int? = { 21 },
-  ) : CreateCommand(ui, prompts, ::offlineResolver, ::offlineCatalog, hostJavaMajor) {
+  ) : CreateCommand(ui, prompts, offlineEnvironment(hostJavaMajor)) {
     override fun runGradleWrapper(projectDir: File): Boolean = nextWrapperResult
   }
 
   private fun newCommand(
       wrapperResult: Boolean = true,
-      // Pinned, not probed: whether the scaffold needs a toolchain download must not depend on
-      // which JDK happens to be running the suite.
       hostJavaMajor: () -> Int? = { 21 },
   ): Triple<TestableCreateCommand, RecordingTerminal, InteractivePrompts> {
     val (ui, terminal) = newUi()
@@ -144,7 +149,7 @@ class CreateCommandRenderTest : RenderTestBase() {
   private class SimulatedWrapperCrash : RuntimeException("simulated wrapper crash")
 
   private class ThrowingCreateCommand(ui: TerminalUI, prompts: InteractivePrompts) :
-      CreateCommand(ui, prompts, ::offlineResolver, ::offlineCatalog) {
+      CreateCommand(ui, prompts, offlineEnvironment()) {
     override fun runGradleWrapper(projectDir: File): Boolean = throw SimulatedWrapperCrash()
   }
 

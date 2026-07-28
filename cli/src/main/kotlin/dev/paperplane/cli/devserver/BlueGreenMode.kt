@@ -240,11 +240,11 @@ internal open class BlueGreenMode(
         }
     val proxyDuration = session.formatDuration(System.currentTimeMillis() - proxyStart)
 
-    return if (proxyReadiness === VelocityManager.ProxyReadiness.Ready) {
+    return if (proxyReadiness.isReady) {
       session.ui.success("Velocity proxy ready", proxyDuration)
       true
     } else {
-      session.ui.proxyReadinessFailed("Proxy failed to start", proxyDuration, proxyReadiness)
+      session.ui.readinessFailed("Proxy failed to start", proxyDuration, proxyReadiness)
       false
     }
   }
@@ -415,7 +415,7 @@ internal open class BlueGreenMode(
         session.ui.spin("Starting ${standbySlot.serverName} server...") { standby.awaitReady() }
     val serverDuration = session.formatDuration(System.currentTimeMillis() - serverStart)
 
-    if (readiness !== PaperServerManager.ReadinessOutcome.Ready) {
+    if (!readiness.isReady) {
       session.ui.readinessFailed("Standby server failed to start", serverDuration, readiness)
       standby.stop()
       // The players are on the active server, watching a swap that isn't coming. They get the cause
@@ -465,7 +465,7 @@ internal open class BlueGreenMode(
       // swap will fail the same way with no hint that the pre-warm has been failing all along.
       // asyncWarning, not warning: this usually runs on the stop-and-prewarm thread, where the open
       // block is the transient "Watching for changes..." footer that the next phase erases.
-      if (readiness !== PaperServerManager.ReadinessOutcome.Ready) {
+      if (!readiness.isReady) {
         session.ui.asyncWarning(
             "Standby pre-warm failed, the next swap will start cold: ${readiness.description}"
         )
@@ -498,8 +498,8 @@ internal open class BlueGreenMode(
     // caller has no failure channel — but it must not swallow it either: without the proxy, players
     // reconnect to nothing and the only symptom is a server that looks ready and can't be joined.
     val readiness = velocityManager.awaitReady(PaperServerManager.DEFAULT_PORT)
-    if (readiness !== VelocityManager.ProxyReadiness.Ready) {
-      session.ui.proxyReadinessFailed("Proxy failed to start", null, readiness)
+    if (!readiness.isReady) {
+      session.ui.readinessFailed("Proxy failed to start", null, readiness)
     }
   }
 
@@ -518,7 +518,7 @@ internal open class BlueGreenMode(
     blue.start(paperJar, session.launchSpec)
     val readiness = blue.awaitReady()
     val serverDuration = session.formatDuration(System.currentTimeMillis() - serverStart)
-    return if (readiness === PaperServerManager.ReadinessOutcome.Ready) {
+    return if (readiness.isReady) {
       session.ui.success("Server ready", serverDuration)
       blue.ipc.sendStatus(CompanionWire.STATE_READY, duration = serverDuration)
       velocityManager.writeActiveServer("server")

@@ -148,13 +148,16 @@ class PaperVersionResolverTest {
   }
 
   @Test
-  fun `resolveLatest falls back to the newest candidate when no channel is stable`() {
-    // Better to offer something than to pretend Paper does not exist; the version is still real.
+  fun `resolveLatest falls back to the pin rather than a confirmed pre-release`() {
+    // Every channel read fine and none was stable. Handing back 26.2 would be handing back a beta
+    // from a method whose entire contract is "never a beta" — and under the date-based scheme the
+    // caller cannot tell by looking at the string. A known-stable pin is the honest answer, and it
+    // is the same one an unreachable Fill produces, so the promise holds however this fails.
     respondVersionList("26.2", "26.1.2")
     respondChannel("26.2", "BETA")
     respondChannel("26.1.2", "BETA")
 
-    assertEquals("26.2", resolver().resolveLatest())
+    assertEquals(Versions.PAPER_FALLBACK, resolver().resolveLatest())
   }
 
   @Test
@@ -548,6 +551,46 @@ class PaperVersionResolverTest {
     assertEquals("26.1.2", resolver.resolveLatest())
     // One project-list fetch plus one channel fetch each for 26.2 and 26.1.2.
     assertEquals(3, http.requestCount)
+  }
+
+  @Test
+  fun `an unreadable version list is asked for once, not once per question`() {
+    // The project endpoint answers 500, so the list is unreadable but the request is still
+    // counted. The failure used not to be memoized, and two paths ask twice — resolveChoices walks
+    // and then probes reachability, and validatePaperVersion calls knows() then suggestions().
+    // Behind a black-holed route each repeat is a full connect timeout under the spinner, which is
+    // the exact case the 5s timeout was added for.
+    http.serveStatus("/", 500)
+    val resolver = resolver()
+    val before = http.requestCount
+
+    resolver.resolveChoices(5)
+    resolver.knows("1.21.11")
+    resolver.suggestions(3)
+
+    assertEquals(
+        1,
+        http.requestCount - before,
+        "the project list must be fetched once for the resolver's lifetime, hit or miss",
+    )
+  }
+
+  @Test
+  fun `a failed channel lookup is not re-asked either`() {
+    respondVersionList("26.2", "26.1.2")
+    failChannel("26.2")
+    respondChannel("26.1.2", "STABLE")
+    val resolver = resolver()
+
+    resolver.resolveChoices(2)
+    val afterFirst = http.requestCount
+    resolver.resolveChoices(2)
+
+    assertEquals(
+        afterFirst,
+        http.requestCount,
+        "a second pass must reuse every answer, the unreachable channel included",
+    )
   }
 
   @Test

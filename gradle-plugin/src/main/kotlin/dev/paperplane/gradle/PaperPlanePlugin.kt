@@ -162,13 +162,15 @@ class PaperPlanePlugin : Plugin<Project> {
    *
    * Mirrors `Versions.apiVersion` in the CLI. The two modules cannot share code — the gradle-plugin
    * is published to user projects and cannot depend on the CLI — so a scheme change must update
-   * both.
+   * both. They are written to the same shape (extract the segments, branch on the scheme, take the
+   * whole id or the first two) so the pair can be diffed by eye; each side has a golden test —
+   * `ApiVersionParsingTest` here, `VersionsTest` there.
    */
   internal fun parseApiVersion(version: String): String? {
     val match = Regex("""^(\d+)\.(\d+)(?:\.(\d+))?""").find(version) ?: return null
     val (major, minor, patch) = match.destructured
-    if (major.toInt() <= 1) return "$major.$minor"
-    return if (patch.isEmpty()) "$major.$minor" else "$major.$minor.$patch"
+    val isDateScheme = major.toInt() > 1
+    return if (isDateScheme && patch.isNotEmpty()) "$major.$minor.$patch" else "$major.$minor"
   }
 
   /**

@@ -1,7 +1,6 @@
 package dev.paperplane.cli.devserver
 
-import dev.paperplane.cli.server.PaperServerManager.ReadinessOutcome
-import dev.paperplane.cli.server.VelocityManager.ProxyReadiness
+import dev.paperplane.cli.server.Readiness
 import dev.paperplane.cli.ui.TerminalUI
 
 /**
@@ -30,26 +29,9 @@ private const val CAUSE_INDENT = "   "
  * The managers deliberately render nothing themselves, so a cause reaches the terminal exactly once
  * no matter how many stages it passed through on the way here.
  */
-internal fun TerminalUI.readinessFailed(
-    headline: String,
-    duration: String?,
-    cause: ReadinessOutcome,
-) = failedWithCause(headline, duration, cause.description)
-
-/** [readinessFailed] for the Velocity proxy. See [ProxyReadiness]. */
-internal fun TerminalUI.proxyReadinessFailed(
-    headline: String,
-    duration: String?,
-    cause: ProxyReadiness,
-) = failedWithCause(headline, duration, cause.description)
-
-/**
- * The shared body. Split out rather than duplicated because the alignment between the two lines is
- * the whole point — two copies is two places for it to drift apart.
- */
-private fun TerminalUI.failedWithCause(headline: String, duration: String?, cause: String) {
+internal fun TerminalUI.readinessFailed(headline: String, duration: String?, cause: Readiness) {
   error(headline, duration)
-  status(CAUSE_INDENT + cause)
+  status(CAUSE_INDENT + cause.description)
 }
 
 /**
@@ -57,4 +39,4 @@ private fun TerminalUI.failedWithCause(headline: String, duration: String?, caus
  * above it to give the headline context. Players watching a rebuild get the cause too — for a
  * blue/green swap they are the ones actually blocked by it.
  */
-internal fun ReadinessOutcome.asBroadcast(headline: String): String = "$headline: $description"
+internal fun Readiness.asBroadcast(headline: String): String = "$headline: $description"

@@ -231,6 +231,11 @@ class RestartModeRenderTest {
         "the cause must start in the same column as the headline text\n" +
             "headline: [$headline]\n   cause: [$cause]",
     )
+    // And it is a status, not a second error: one step failed, so one ✗ says so. Rendering the
+    // cause with `error(...)` keeps the column assertion above green while reading as two
+    // separate failures.
+    assertTrue(headline.contains("✗"))
+    assertFalse(cause.contains("✗"), "the cause must not render as a failure of its own: [$cause]")
   }
 
   // ── native deploy: jar into plugins/, no LoadRequest ───────────────

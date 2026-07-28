@@ -429,7 +429,10 @@ open class PaperServerManager(
    * deadline. A bare "not ready" collapses them into one indistinguishable answer, so [awaitReady]
    * names the state instead and [description] is written to be read as-is in an error message.
    */
-  sealed class ReadinessOutcome(val description: String) {
+  sealed class ReadinessOutcome(override val description: String) : Readiness {
+    override val isReady: Boolean
+      get() = this is Ready
+
     override fun toString(): String = description
 
     /** The companion reported the server finished startup. */

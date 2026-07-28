@@ -1,5 +1,6 @@
 package dev.paperplane.cli.server
 
+import com.google.gson.JsonSyntaxException
 import dev.paperplane.cli.testing.LocalHttpServer
 import dev.paperplane.cli.testing.readTestResource
 import java.io.File
@@ -246,5 +247,68 @@ class FillClientTest {
 
     assertNull(detail.supported)
     assertNull(detail.minimumJava)
+  }
+
+  @Test
+  fun `parseVersionDetail survives every field arriving as the wrong kind`() {
+    // The guards exist because Gson's getAsJsonObject/asString/asInt throw on the wrong *kind*, not
+    // just on absence — and one unexpected field must not discard the whole response. The null
+    // cases above only ever exercise absence, so a guard rewritten as a plain cast still passes
+    // them.
+    val objectAsPrimitive = fill().parseVersionDetail("""{"version":"26.1.2"}""")
+    assertNull(objectAsPrimitive.supported)
+    assertNull(objectAsPrimitive.minimumJava)
+
+    val objectAsArray = fill().parseVersionDetail("""{"version":{"support":[],"java":[]}}""")
+    assertNull(objectAsArray.supported)
+    assertNull(objectAsArray.minimumJava)
+
+    val stringAsObject = fill().parseVersionDetail("""{"version":{"support":{"status":{}}}}""")
+    assertNull(stringAsObject.supported)
+
+    val intAsText =
+        fill().parseVersionDetail("""{"version":{"java":{"version":{"minimum":"twenty"}}}}""")
+    assertNull(intAsText.minimumJava)
+  }
+
+  @Test
+  fun `parseVersionDetail reports a status other than SUPPORTED as unsupported`() {
+    val detail = fill().parseVersionDetail("""{"version":{"support":{"status":"DEPRECATED"}}}""")
+
+    assertEquals(false, detail.supported)
+  }
+
+  @Test
+  fun `parseBuildChannel reads an alpha, and reads channel names case-insensitively`() {
+    // Every captured fixture spells the channel in upper case, so the ignoreCase in
+    // ReleaseChannel.parse is untested by them — and ALPHA is never produced at all.
+    assertEquals(ReleaseChannel.ALPHA, fill().parseBuildChannel("""{"channel":"ALPHA"}"""))
+    assertEquals(ReleaseChannel.STABLE, fill().parseBuildChannel("""{"channel":"stable"}"""))
+    assertEquals(ReleaseChannel.BETA, fill().parseBuildChannel("""{"channel":"Beta"}"""))
+  }
+
+  @Test
+  fun `a body that is not JSON at all throws rather than parsing as an empty response`() {
+    // What a captive portal or an intercepting proxy actually returns. JsonSyntaxException is not
+    // an IOException, so nothing in the resolver's `runCatching { ... }` chain would have caught it
+    // had these parsers been written to swallow only IO failures — this pins that they throw, and
+    // that the resolver's callers wrap them.
+    val html = "<!doctype html><html><body>Sign in to continue</body></html>"
+
+    assertThrows(JsonSyntaxException::class.java) { fill().parseVersionsMap(html) }
+    assertThrows(JsonSyntaxException::class.java) { fill().parseBuildChannel(html) }
+    assertThrows(JsonSyntaxException::class.java) { fill().parseVersionDetail(html) }
+  }
+
+  @Test
+  fun `get preserves the status code where fetch would only throw`() {
+    // The distinction MockBukkitCatalog is built on: a 404 is an authoritative "no such artifact",
+    // a 5xx says nothing at all.
+    http.serveStatus("/gone", 404)
+    http.serveStatus("/broken", 500)
+
+    assertEquals(404, fill().get("${http.baseUrl}/gone").statusCode())
+    assertEquals(500, fill().get("${http.baseUrl}/broken").statusCode())
+    assertThrows(IOException::class.java) { fill().fetch("${http.baseUrl}/gone") }
   }
 }

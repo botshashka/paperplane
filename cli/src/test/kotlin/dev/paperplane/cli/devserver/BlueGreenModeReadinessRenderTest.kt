@@ -58,6 +58,25 @@ class BlueGreenModeReadinessRenderTest {
     )
     assertFalse(fixture.terminal.writes.any { it.contains("Watching for changes") })
     assertTrue(proxy.calls.contains("awaitReady"))
+
+    // The proxy path shares the server path's renderer, so it must share its shape too: the cause
+    // lines up under the headline text rather than under the ✗, and it is a status — one step
+    // failed, so exactly one ✗ says so. A `contains` assertion alone passes either way.
+    val headline = fixture.terminal.writes.last { it.contains("Proxy failed to start") }
+    val cause =
+        fixture.terminal.writes.last {
+          it.contains(VelocityManager.ProxyReadiness.Died.description)
+        }
+    assertEquals(
+        headline.indexOf("Proxy failed to start"),
+        cause.indexOf(VelocityManager.ProxyReadiness.Died.description),
+        "the cause must start in the same column as the headline text\n" +
+            "headline: [$headline]\n   cause: [$cause]",
+    )
+    assertFalse(
+        cause.contains("✗"),
+        "the cause is a status under the headline, not a second failure: [$cause]",
+    )
   }
 
   // ── Paper server failed to start ───────────────────────────────────

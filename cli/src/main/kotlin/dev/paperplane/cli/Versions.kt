@@ -27,13 +27,9 @@ object Versions {
   const val KOTLIN = "2.3.20"
   const val SHADOW = "9.4.1"
   /**
-   * One version for both `junit-jupiter` and `junit-platform-launcher`, which is only true from
-   * JUnit 6 on: the 5.x line versioned the platform separately (jupiter 5.11.4 shipped alongside
-   * platform 1.11.4), so the previous `5.11.4` platform pin never existed on Maven Central. It went
-   * unnoticed because MockBukkit requires JUnit 6 and quietly conflict-resolved the launcher up to
-   * a real version — a scaffold without MockBukkit had no such cover and failed to resolve.
-   *
-   * Matches the version this repo tests itself with (`gradle/libs.versions.toml`).
+   * One version for both `junit-jupiter` and `junit-platform-launcher` — true only from JUnit 6 on,
+   * since the 5.x line versioned the platform separately. Matches the version this repo tests
+   * itself with (`gradle/libs.versions.toml`).
    */
   const val JUNIT = "6.0.3"
   const val SPOTLESS = "7.0.2"
@@ -47,8 +43,7 @@ object Versions {
    *
    * Keyed by artifact rather than by Paper's version scheme because the pin belongs to the
    * artifact, not to the scheme: `mockbukkit-v1.21` stops at 4.110.0 and `mockbukkit-v26.1.2`
-   * *starts* at 4.111.1, so a release that resolves for one resolves for neither of the others. A
-   * map makes that structural instead of a comment someone can miss.
+   * *starts* at 4.111.1, so a release that resolves for one resolves for neither of the others.
    *
    * Only artifacts confirmed published belong here. Adding a plausible-looking guess would
    * reintroduce the exact failure this map exists to prevent: an offline scaffold whose first build
@@ -63,7 +58,6 @@ object Versions {
   /** The Java release Paper's date-scheme versions require. Verified via Fill's `java.minimum`. */
   const val JAVA_DATE_SCHEME = 25
 
-  /** The Java release the 1.x line requires. */
   const val JAVA_LEGACY = 21
 
   /** PaperPlane's own version, read from JAR manifest at runtime. */
@@ -130,7 +124,6 @@ object Versions {
   fun minimumJava(mcVersion: String): Int =
       if (isDateScheme(mcVersion)) JAVA_DATE_SCHEME else JAVA_LEGACY
 
-  /** True when [mcVersion] is at or above [MIN_SUPPORTED_PAPER]. */
   fun isSupported(mcVersion: String): Boolean = compareVersions(mcVersion, MIN_SUPPORTED_PAPER) >= 0
 
   /**

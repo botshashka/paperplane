@@ -4,9 +4,11 @@ import dev.paperplane.cli.Versions
 import dev.paperplane.cli.testing.LocalHttpServer
 import dev.paperplane.cli.testing.readTestResource
 import java.net.http.HttpClient
+import java.time.Duration
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 
@@ -217,5 +219,78 @@ class MockBukkitCatalogTest {
     )
 
     assertEquals(MockBukkitDependency("mockbukkit-v26.2", "4.120.0"), catalog().resolve("26.2"))
+  }
+
+  // ── request shape ─────────────────────────────────────────────────
+
+  @Test
+  fun `identifies itself, because Maven Central throttles the default Java agent`() {
+    servePath("mockbukkit-v1.21", readTestResource("/maven/mockbukkit-v1.21-maven-metadata.xml"))
+
+    catalog().resolve("1.21.11")
+
+    val agent = server.lastRequestHeaders["user-agent"]?.singleOrNull()
+    assertEquals(Versions.userAgent(), agent)
+  }
+
+  @Test
+  fun `the production catalog points at Maven Central and bounds the connect`() {
+    // Nothing else constructs the no-arg form, so without this the real base URL and the connect
+    // timeout — the thing standing between `ppl create` and a ~75s stall on a black-holed route —
+    // are only ever exercised by users.
+    val catalog = MockBukkitCatalog()
+
+    val connectTimeout = catalog.httpClient.connectTimeout()
+    assertTrue(connectTimeout.isPresent, "a connect timeout must be set, not just a request one")
+    assertEquals(Duration.ofSeconds(5), connectTimeout.get())
+    assertEquals("https://repo1.maven.org/maven2", catalog.repositoryUrl)
+  }
+
+  @Test
+  fun `an interrupt restores the flag rather than swallowing it`() {
+    // The interrupt branch exists to re-arm the flag it consumed; dropping that line makes a
+    // cancelled `ppl create` carry on scaffolding as though nothing happened, and nothing else
+    // here would notice.
+    server.stop() // so the send blocks long enough to observe the interrupt
+    val self = Thread.currentThread()
+    val interrupter = Thread { self.interrupt() }
+
+    interrupter.start()
+    interrupter.join()
+    val resolved = catalog().resolve("26.1.2")
+
+    assertTrue(Thread.interrupted(), "the interrupt flag must be restored for the caller")
+    // Unreachable is not evidence about the artifact, so it degrades to the verified pin.
+    assertEquals(MockBukkitDependency("mockbukkit-v26.1.2", "4.114.0"), resolved)
+  }
+
+  // ── metadata edge cases ───────────────────────────────────────────
+
+  @Test
+  fun `a versioning block with neither release nor latest yields nothing`() {
+    assertNull(
+        catalog()
+            .parseLatestRelease(
+                """
+                <metadata><versioning><versions><version>4.1.0</version></versions></versioning>
+                </metadata>
+                """
+                    .trimIndent()
+            )
+    )
+  }
+
+  @Test
+  fun `a padded release value is trimmed`() {
+    // Maven writes these with surrounding whitespace often enough that an untrimmed value would
+    // reach a Gradle coordinate as `mockbukkit-v1.21:\n  4.108.0\n`.
+    assertEquals(
+        "4.108.0",
+        catalog()
+            .parseLatestRelease(
+                "<metadata><versioning><release>\n  4.108.0\n  </release>" +
+                    "</versioning></metadata>"
+            ),
+    )
   }
 }
